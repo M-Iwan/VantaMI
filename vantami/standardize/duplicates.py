@@ -1,3 +1,4 @@
+import warnings
 from typing import Iterable, List
 
 import numpy as np
@@ -48,6 +49,11 @@ def mad_duplicates(df: pl.DataFrame, dd_col: str = "dd_key", smiles_col: str = "
     df: pl.DataFrame
         The input DataFrame with `value_col` replaced by the deduplicated/aggregated value
     """
+    warnings.warn(
+        (f"By default, `mad_duplicates` retains all existing data outside of `dd_key` and WILL introduce"
+         f"duplicates to the dataset. If other data is not relevant anymore, use df.unique(subset=`dd_key`)"
+         f"to remove them from the resulting DataFrame"), UserWarning, stacklevel=2
+    )
 
     def within_threshold(values: Iterable[float], r_thresh):
         return max(values) - min(values) <= r_thresh
@@ -147,6 +153,11 @@ def mad_censored_duplicates(df: pl.DataFrame, dd_col: str = "dd_key", smiles_col
         The input DataFrame with `value_col` and `relation_col` replaced by
         their deduplicated/aggregated counterparts
     """
+    warnings.warn(
+        (f"By default, `mad_censored_duplicates` retains all existing data outside of `dd_key` and WILL introduce"
+         f"duplicates to the dataset. If other data is not relevant anymore, use df.unique(subset=`dd_key`)"
+         f"to remove them from the resulting DataFrame"), UserWarning, stacklevel=2
+    )
 
     def process_subset(values: npt.NDArray, relations: npt.NDArray[np.str_], r_thr: float, z_thr: float = 3.5):
         """
