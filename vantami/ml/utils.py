@@ -19,7 +19,7 @@ TransformerType = Dict[str, Optional[Union[Transformer, TransformerSequence]]]
 
 def log(message: str):
     log_time = str(datetime.datetime.now()).split(".")[0]
-    print(f"{log_time}: {message}")
+    print(f"{log_time}: {message}", flush=True)
 
 
 def prepare_feature_transformers(features: str | List[str], config: Dict | None = None) -> TransformerType:
