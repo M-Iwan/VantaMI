@@ -3,6 +3,10 @@
 [Added]
 
 - added `evaluate` method to `MMUnit` as a convenience option for obtaining performance metrics directly
+- added `vantami.dl.loss` with implementations of `CensoredMSELoss`, `CensoredHuberLoss`, and `CensoredGaussianNLLLoss`
+- expanded `write_graph_lmdb` functionality permitting to save arbitrary float/long tensors
+- added support for censored predictions to `MMUnit`
+- added new model type for predicting mean + uncertainty in GaussianNLL style
 
 [Changed]
 
