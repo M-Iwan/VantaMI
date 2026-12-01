@@ -90,11 +90,25 @@ def _normalise_optional_columns(columns: str | Sequence[str] | None, *, paramete
     return list(columns)
 
 
-def write_graph_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, graph_col: str,
-                     record_id: str = "record_id", molecule_id: str = "molecule_id", smiles_col: str = "SMILES",
-                     weights_col: str | None = None, group_col: str | None = None,
-                     optional_columns: str | Sequence[str] | None = None, map_size: int | None = None, overwrite: bool = False,
-                     commit_interval: int = 16_384, reject_report_path: str | Path | None = None) -> dict[str, Any]:
+def write_graph_lmdb(
+    df: pl.DataFrame,
+    lmdb_path: str | Path,
+    *,
+    target_col: str,
+    graph_col: str,
+    record_id: str = "record_id",
+    molecule_id: str = "molecule_id",
+    smiles_col: str = "SMILES",
+    weights_col: str | None = None,
+    group_col: str | None = None,
+    float_tensor_columns: str | Sequence[str] | None = None,
+    long_tensor_columns: str | Sequence[str] | None = None,
+    optional_columns: str | Sequence[str] | None = None,
+    map_size: int | None = None,
+    overwrite: bool = False,
+    commit_interval: int = 16_384,
+    reject_report_path: str | Path | None = None,
+) -> dict[str, Any]:
     """
     Write graph-learning samples from a Polars DataFrame to a standalone LMDB.
     """
@@ -105,16 +119,40 @@ def write_graph_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str
     if commit_interval < 1:
         raise ValueError("commit_interval must be at least 1.")
 
-    optional_columns = _normalise_optional_columns(optional_columns, parameter="optional_columns")
+    optional_columns = _normalise_optional_columns(
+        optional_columns,
+        parameter="optional_columns",
+    )
+    float_tensor_columns = _normalise_optional_columns(
+        float_tensor_columns,
+        parameter="float_tensor_columns",
+    )
+    long_tensor_columns = _normalise_optional_columns(
+        long_tensor_columns,
+        parameter="long_tensor_columns",
+    )
     required_columns = [record_id, molecule_id, smiles_col, target_col, graph_col]
-    provided_columns = required_columns + ([weights_col] if weights_col else []) + ([group_col] if group_col else []) + optional_columns
+    provided_columns = (
+        required_columns
+        + ([weights_col] if weights_col else [])
+        + ([group_col] if group_col else [])
+        + float_tensor_columns
+        + long_tensor_columns
+        + optional_columns
+    )
     missing = sorted(set(provided_columns) - set(df.columns))
     if missing:
         raise KeyError(f"DataFrame does not contain required column(s): {missing}.")
     if df.get_column(record_id).n_unique() != df.height:
         raise ValueError(f"Column {record_id!r} must be unique.")
 
-    overlap = set(optional_columns) & set(required_columns + ([weights_col] if weights_col else []) + ([group_col] if group_col else []))
+    overlap = set(optional_columns) & set(
+        required_columns
+        + ([weights_col] if weights_col else [])
+        + ([group_col] if group_col else [])
+        + float_tensor_columns
+        + long_tensor_columns
+    )
     if overlap:
         raise ValueError(f"optional_columns duplicates dedicated fields: {sorted(overlap)}.")
 
@@ -159,7 +197,12 @@ def write_graph_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str
                 graph = _load_graph(row[graph_col], row_record_id)
                 target = _as_tensor(row[target_col], column=target_col, record_id=row_record_id)
                 weights = (
-                    _as_tensor(row[weights_col], column=weights_col, record_id=row_record_id, dtype=torch.float32)
+                    _as_tensor(
+                        row[weights_col],
+                        column=weights_col,
+                        record_id=row_record_id,
+                        dtype=torch.float32,
+                    )
                     if weights_col is not None
                     else torch.ones_like(target, dtype=torch.float32)
                 )
@@ -182,6 +225,20 @@ def write_graph_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str
                 }
                 if group_col is not None:
                     payload["group"] = row[group_col]
+                for column in float_tensor_columns:
+                    payload[column] = _as_tensor(
+                        row[column],
+                        column=column,
+                        record_id=row_record_id,
+                        dtype=torch.float32,
+                    )
+                for column in long_tensor_columns:
+                    payload[column] = _as_tensor(
+                        row[column],
+                        column=column,
+                        record_id=row_record_id,
+                        dtype=torch.long,
+                    )
                 for column in optional_columns:
                     payload[column] = row[column]
 
@@ -217,6 +274,8 @@ def write_graph_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str
             "graph_path_column": graph_col,
             "has_explicit_weights": weights_col is not None,
             "has_groups": group_col is not None,
+            "float_tensor_columns": float_tensor_columns,
+            "long_tensor_columns": long_tensor_columns,
             "optional_columns": optional_columns,
             "graph_required_attributes": ["x", "edge_index", "edge_attr"],
             "graph_attribute_policy": "preserve_all",
@@ -239,7 +298,12 @@ def write_graph_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str
         report_path.parent.mkdir(parents=True, exist_ok=True)
         pl.DataFrame(
             rejects,
-            schema={"record_id": pl.Int64, "molecule_id": pl.String, "graph_path": pl.String, "reason": pl.String},
+            schema={
+                "record_id": pl.Int64,
+                "molecule_id": pl.String,
+                "graph_path": pl.String,
+                "reason": pl.String,
+            },
         ).write_csv(report_path)
 
     return {
