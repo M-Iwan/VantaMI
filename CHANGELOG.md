@@ -2,10 +2,10 @@
 
 [Added]
 
-- added `evaluate` method to `MMUnit` as a convenience option for obtaining performance metrics directly
+- added `evaluate` method to `Unit` as a convenience option for obtaining performance metrics directly
 - added `vantami.dl.loss` with implementations of `CensoredMSELoss`, `CensoredHuberLoss`, and `CensoredGaussianNLLLoss`
 - expanded `write_graph_lmdb` functionality permitting to save arbitrary float/long tensors
-- added support for censored predictions to `MMUnit`
+- added support for censored predictions to `Unit`
 - added new model type for predicting mean + uncertainty in NLL style
 - added more custom model implementations for the `IonFlow` project
 - added new bugs (fruit flies this time)
@@ -25,25 +25,25 @@ conversion to ExplicitBitVector are performed in parallel using the same `n_jobs
 [Added]
 
 - Added `one_of_k_encoding` and `one_hot_encode_df` functions to data.transform
-- Added option for `MMUnit` for calculating full sklearn-based performance metrics via `full_metrics` parameter
-- Added more logging options fro `MMUnit`
-- More checks for datatype and shape correctness to `MMUnit`
+- Added option for `Unit` for calculating full sklearn-based performance metrics via `full_metrics` parameter
+- Added more logging options fro `Unit`
+- More checks for datatype and shape correctness to `Unit`
 
 [Changed]
 
 - Removed `decimals` parameter from all descriptor-calculation related functions
 - Exposed `record_ids` within LMDB for faster initialization
-- Optimized model checkpointing for `MMUnit`: no more double state saves!
-- `MMUnit` now stores best model on disk, instead of GPU VRAM (incredible)
+- Optimized model checkpointing for `Unit`: no more double state saves!
+- `Unit` now stores best model on disk, instead of GPU VRAM (incredible)
 
 [Removed]
 
 - Removed `decimals` parameter from all descriptor-calculation related functions (`data.descriptors`, `nlp.embedding`)
-- Removed `log_config` from `MMUnit`
+- Removed `log_config` from `Unit`
 
 [Fixed]
 
-- Fixed early stopping logic for `MMUnit`
+- Fixed early stopping logic for `Unit`
 - Fixed modules incorrectly importing `vantami.cache` instead of `vantami.paths`
 
 # [0.6.0]: 16-11-2026
@@ -57,7 +57,7 @@ conversion to ExplicitBitVector are performed in parallel using the same `n_jobs
 - Parallel graph construction for GraphVectorizer
 - Parallel string tokenization for StringVectorizer
 - Spatial encoding for GraphVectorizer
-- Support for Mixed Precision training for MMUnit and derived classes
+- Support for Mixed Precision training for Unit and derived classes
 - DL model architectures
 - Bugs (but most of them should have been addressed in rc1-7!)
 
