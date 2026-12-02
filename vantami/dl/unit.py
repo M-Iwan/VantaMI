@@ -1,3 +1,9 @@
+"""
+TODO: Remove the train_eval_dataloader argument and logic after IonFlow project finishes
+TODO: Rename logs_df to logs after IonFlow project finishes
+"""
+
+
 import inspect
 import datetime
 import warnings
@@ -6,7 +12,7 @@ from copy import deepcopy
 from functools import reduce
 from collections import defaultdict
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple, Callable
 
 import numpy as np
 import numpy.typing as npt
@@ -37,7 +43,7 @@ class Unit(nn.Module, ABC):
 
     def __init__(self, device: str = "cpu", num_task: int = 1, model_name: str = "Unit", autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float | None = None, verbose: int = 1,
-                 seed: int | None = 42) -> None:
+                 seed: int | None = 42, balance_tasks: bool = False) -> None:
         """
         Initialize the Unit.
 
@@ -57,6 +63,8 @@ class Unit(nn.Module, ABC):
             Maximum gradient norm used for gradient clipping. Gradient clipping is disabled when this is `None`.
         verbose: int, optional
             Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
+        balance_tasks: bool, default=False
+            Whether to automatically balance gradient contributions from tasks
         """
         super().__init__()
 
@@ -87,6 +95,7 @@ class Unit(nn.Module, ABC):
         self.autocast_dtype = autocast_dtype
         self.max_grad_norm = max_grad_norm
         self.verbose = verbose
+        self.balance_tasks = balance_tasks
 
         if seed is not None:
             self.set_seed(seed)
@@ -96,7 +105,6 @@ class Unit(nn.Module, ABC):
         self.optimizer: Optional[torch.optim.Optimizer] = None
         self.scheduler: Optional[Any] = None
 
-        self.logs = defaultdict(list)
         self.epoch = 1
         self.best_epoch: int | None = None
         self.best_fit_loss: float | None = None
@@ -278,8 +286,8 @@ class Unit(nn.Module, ABC):
         return normalised_loss, epoch_metrics
 
     def _record_epoch_metrics(self, epoch_number: int, phase: str, loss: LossSummary, metrics: Dict[str, Any],
-                              gradient_norms: List[float] | None = None, per_task: bool = False,
-                              per_group: bool = False, append: bool = True) -> list[dict]:
+                              per_task: bool = False, per_group: bool = False, append: bool = True,
+                              kwargs: dict[str, List[float]] | None = None) -> list[dict]:
         """
         Append epoch-level losses and metrics to the metric log.
 
@@ -293,14 +301,14 @@ class Unit(nn.Module, ABC):
             Normalized total, task, and optional group losses.
         metrics: dict
             Total and task-level performance metrics.
-        gradient_norms: List[float]
-            Per-batch gradient norms.
         per_task: bool
             Whether to save per-task logs
         per_group: bool
             Whether to save per-group logs
         append: bool
             Whether to append the results to self.logs_df
+        kwargs: dict
+            Additional per-batch values to record
         """
         records = []
 
@@ -332,9 +340,11 @@ class Unit(nn.Module, ABC):
             for group, group_loss in loss.get("Group", {}).items():
                 add_record(f"Group_{group}", "loss", group_loss)
 
-        if gradient_norms:
-            add_record("Total", "gradient_norm_mean", np.mean(gradient_norms))
-            add_record("Total", "gradient_norm_max", np.max(gradient_norms))
+        if kwargs:
+            for key, values in kwargs.items():  # str: list[float]
+                add_record("Total", f"{key}_mean", np.mean(values))
+                add_record("Total", f"{key}_max", np.max(values))
+                add_record("Total", f"{key}_min", np.min(values))
 
         if phase == "training" and self.optimizer is not None:
             add_record("Total", "learning_rate", self.optimizer.param_groups[0]["lr"])
@@ -552,6 +562,7 @@ class Unit(nn.Module, ABC):
             full_metrics: bool = False, per_task: bool = False, per_group: bool = False):
         """
         Train the model using training loss for early stopping.
+        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
@@ -618,7 +629,7 @@ class Unit(nn.Module, ABC):
         patience = deepcopy(early_stop) if early_stop is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
-            self.log(f"Starting training epoch {epoch_number}/{end_epoch}.", level=1)
+            self.log(f"Starting training epoch {epoch_number}/{end_epoch - 1}.", level=1)
 
             train_loss, train_metrics, train_grad_norms = self.fit_epoch(
                 dataloader=train_dataloader, full_metrics=full_metrics, per_task=per_task
@@ -627,28 +638,20 @@ class Unit(nn.Module, ABC):
                 dataloader=train_eval_dataloader, full_metrics=full_metrics, per_task=per_task
             )
 
-            self.logs["optim_loss"].append((epoch_number, train_loss))
-            self.logs["optim_metrics"].append((epoch_number, train_metrics))
-            self.logs["optim_grad_norms"].append((epoch_number, train_grad_norms))
-
-            self.logs["train_loss"].append((epoch_number, train_eval_loss))
-            self.logs["train_metrics"].append((epoch_number, train_eval_metrics))
-
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="optimization",
                 loss=train_loss,
                 metrics=train_metrics,
-                gradient_norms=train_grad_norms,
                 per_task=per_task,
                 per_group=per_group,
+                kwargs={"gradient_norms": train_grad_norms}
             )
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="training",
                 loss=train_eval_loss,
                 metrics=train_eval_metrics,
-                gradient_norms=train_grad_norms,
                 per_task=per_task,
                 per_group=per_group,
             )
@@ -716,6 +719,7 @@ class Unit(nn.Module, ABC):
                  eval_full_metrics: bool = True, per_task: bool = False, per_group: bool = False):
         """
         Train and evaluate the model, using evaluation loss for early stopping.
+        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
@@ -802,24 +806,14 @@ class Unit(nn.Module, ABC):
 
             self._step_scheduler(eval_loss["Total"])
 
-            self.logs["optim_loss"].append((epoch_number, train_loss))
-            self.logs["optim_metrics"].append((epoch_number, train_metrics))
-            self.logs["optim_grad_norms"].append((epoch_number, train_grad_norms))
-
-            self.logs["train_loss"].append((epoch_number, train_eval_loss))
-            self.logs["train_metrics"].append((epoch_number, train_eval_metrics))
-
-            self.logs["eval_loss"].append((epoch_number, eval_loss))
-            self.logs["eval_metrics"].append((epoch_number, eval_metrics))
-
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="optimization",
                 loss=train_loss,
                 metrics=train_metrics,
-                gradient_norms=train_grad_norms,
                 per_task=per_task,
                 per_group=per_group,
+                kwargs={"gradient_norms": train_grad_norms}
             )
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
@@ -950,7 +944,8 @@ class Unit(nn.Module, ABC):
 
         return torch.cat(predictions, dim=0).detach().cpu().numpy()
 
-    def loss(self, y_pred: Tensor, y_true: Tensor, y_wgts: Tensor, y_rel: Tensor, group: Iterable[Any] | None = None):
+    def loss(self, y_pred: Tensor, y_true: Tensor, y_wgts: Tensor, y_rel: Tensor,
+             group: Iterable[Any] | None = None) -> LossSummary:
         """
         Calculate a masked and weighted (censored) element-wise loss.
 
@@ -968,7 +963,7 @@ class Unit(nn.Module, ABC):
             Per-observation loss weights.
         y_rel: torch.Tensor
             Per-target censoring relation encoding. `-1` denotes smaller than, `0` denotes exact, and `1` denotes
-            greater than. Optional
+            greater than.
         group: iterable, optional
             Row-aligned group annotations. Each row may contain one or more tags.
 
@@ -1059,10 +1054,10 @@ class Unit(nn.Module, ABC):
                 f"Loss must return one value per prediction. Expected shape {y_pred.shape}, got {elementwise_loss.shape}."
             )
 
-        if not torch.all(torch.isfinite(elementwise_loss)):
-            invalid_loss_count = (~torch.isfinite(elementwise_loss)).sum().item()
+        if not torch.all(torch.isfinite(elementwise_loss[valid_target_mask])):
+            invalid_loss_count = (~torch.isfinite(elementwise_loss[valid_target_mask])).sum().item()
             raise FloatingPointError(
-                f"Loss function produced {invalid_loss_count} non-finite element-wise loss value(s)."
+                f"Loss produced {invalid_loss_count} non-finite element-wise loss value(s) where y_true is finite."
             )
 
         masked_weights = torch.where(
@@ -1076,11 +1071,25 @@ class Unit(nn.Module, ABC):
             torch.zeros_like(elementwise_loss),
         )
 
-        total_loss = weighted_loss.sum()
-        total_weight = masked_weights.sum()
-
         task_loss = weighted_loss.sum(dim=0)
         task_weight = masked_weights.sum(dim=0)
+
+        if self.balance_tasks:
+            active_tasks = task_weight > 0
+
+            if torch.any(active_tasks):
+                task_mean_loss = task_loss[active_tasks] / task_weight[active_tasks].clamp_min(
+                    torch.finfo(task_weight.dtype).eps
+                )
+                total_loss = task_mean_loss.sum()
+                total_weight = active_tasks.sum().to(dtype=task_weight.dtype)
+            else:
+                total_loss = torch.zeros((), device=weighted_loss.device, dtype=weighted_loss.dtype)
+                total_weight = torch.zeros((), device=masked_weights.device, dtype=masked_weights.dtype)
+
+        else:
+            total_loss = weighted_loss.sum()
+            total_weight = masked_weights.sum()
 
         batch_loss: LossSummary = {
             "Total": (total_loss, total_weight),
@@ -1203,12 +1212,11 @@ class Unit(nn.Module, ABC):
             for key, values in epoch_data.items()
         }
 
-    def set_loss_function(self, loss_fn: nn.Module, loss_params: dict | None = None) -> None:
+    def set_loss_function(self, loss_fn: Callable, loss_params: dict | None = None) -> None:
         """
         Instantiate an element-wise loss function.
 
-        The loss function must use `reduction="none"`. Censored losses must accept
-        `y_pred`, `y_true`, and `y_rel` as positional forward arguments.
+        The loss function must use `reduction="none"`. Censored losses must accept `y_rel` as positional argument.
 
         Parameters
         ----------
@@ -1229,7 +1237,7 @@ class Unit(nn.Module, ABC):
         forward_parameters = inspect.signature(self.loss_fn.forward).parameters
         self.censored_loss = "y_rel" in forward_parameters
 
-    def set_optimizer(self, optimizer_class: torch.optim.Optimizer = torch.optim.AdamW,
+    def set_optimizer(self, optimizer_class: Callable = torch.optim.AdamW,
                       optimizer_params: dict | None = None) -> None:
         """
         Instantiate the model optimizer.
@@ -1303,7 +1311,6 @@ class Unit(nn.Module, ABC):
             "best_checkpoint_path": (
                 str(self.best_checkpoint_path) if self.best_checkpoint_path is not None else None
             ),
-            "logs": dict(self.logs),
             "logs_df": self.logs_df,
             "numpy_rng_state": np.random.get_state(),
             "torch_rng_state": torch.get_rng_state(),
@@ -1348,7 +1355,6 @@ class Unit(nn.Module, ABC):
         self.best_epoch = checkpoint.get("best_epoch")
         self.best_fit_loss = checkpoint.get("best_fit_loss")
         self.best_val_loss = checkpoint.get("best_val_loss")
-        self.logs = defaultdict(list, checkpoint.get("logs", {}))
 
         default_logs_df = pl.DataFrame(schema={
             "model_name": pl.Utf8,
@@ -1404,7 +1410,7 @@ class ClassificationUnit(Unit):
 
     def __init__(self, device: str = "cpu", num_task: int = 1, model_name: str = "ClassUnit", autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float | None = None, verbose: int = 1,
-                 seed: int | None = 42) -> None:
+                 seed: int | None = 42, balance_tasks: bool = False) -> None:
 
         """
         Initialize the ClassificationUnit.
@@ -1425,11 +1431,13 @@ class ClassificationUnit(Unit):
             Maximum gradient norm used for gradient clipping. Gradient clipping is disabled when this is `None`.
         verbose: int, optional
             Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
+        balance_tasks: bool, default=False
+            Whether to automatically balance gradient contributions from tasks
         """
 
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
+                         seed=seed, balance_tasks=balance_tasks)
 
     @abstractmethod
     def forward(self, batch_data: dict) -> Tensor:
@@ -1561,7 +1569,7 @@ class RegressionUnit(Unit):
 
     def __init__(self, device: str = "cpu", num_task: int = 1, model_name: str = "ClassReg", autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float | None = None, verbose: int = 1,
-                 seed: int | None = 42) -> None:
+                 seed: int | None = 42, balance_tasks: bool = False) -> None:
         """
         Initialize the RegressionUnit.
 
@@ -1581,11 +1589,13 @@ class RegressionUnit(Unit):
             Maximum gradient norm used for gradient clipping. Gradient clipping is disabled when this is `None`.
         verbose: int, optional
             Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
+        balance_tasks: bool, default=False
+            Whether to automatically balance gradient contributions from tasks
         """
 
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
+                         seed=seed, balance_tasks=balance_tasks)
 
     @abstractmethod
     def forward(self, batch_data: dict) -> Tensor:
@@ -1680,7 +1690,7 @@ class UncertainRegressionUnit(RegressionUnit):
     def __init__(self, device: str = "cpu", num_task: int = 1, model_name: str = "UncertainReg",
                  autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
                  max_grad_norm: float | None = None, verbose: int = 1, seed: int | None = 42,
-                 min_scale: float = 1e-4) -> None:
+                 balance_tasks: bool = False, min_scale: float = 1e-4) -> None:
         """
         Initialize the UncertainRegressionUnit.
 
@@ -1702,12 +1712,14 @@ class UncertainRegressionUnit(RegressionUnit):
             Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging.
         seed: int, optional
             Random seed.
+        balance_tasks: bool, default=False
+            Whether to automatically balance gradient contributions from tasks
         min_scale: float, default=1e-4
             Minimum predicted standard deviation.
         """
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
+                         seed=seed, balance_tasks=balance_tasks)
 
         if min_scale <= 0:
             raise ValueError("< min_scale > must be greater than 0.")
@@ -1768,7 +1780,7 @@ class UncertainRegressionUnit(RegressionUnit):
         self.train()
 
         batch_losses: List[Dict[str, Any]] = []
-        epoch_data = defaultdict(list) if full_metrics else None
+        epoch_data = defaultdict(list)
         gradient_norms = []
         uncertainties = []
 
@@ -1856,6 +1868,7 @@ class UncertainRegressionUnit(RegressionUnit):
 
         batch_losses: List[Dict[str, Any]] = []
         epoch_data = defaultdict(list) if full_metrics else None
+        uncertainties: List[float] = []
 
         with torch.no_grad():
             for batch_index, batch_data in enumerate(dataloader, start=1):
@@ -1864,7 +1877,7 @@ class UncertainRegressionUnit(RegressionUnit):
                 with self._autocast_context():
                     y_pred = self(batch_data)
 
-                y_mean, _ = self._split_prediction(y_pred)
+                y_mean, y_scale = self._split_prediction(y_pred)
                 y_true = batch_data["y_true"]
                 y_wgts = batch_data["y_wgts"]
                 y_rel = batch_data["y_rel"]
@@ -1896,12 +1909,16 @@ class UncertainRegressionUnit(RegressionUnit):
                     epoch_data["y_wgts"].append(y_wgts.detach().float().cpu())
                     epoch_data["y_rel"].append(y_rel.detach().cpu())
 
+                uncertainties.append(y_scale.detach().float().mean().item())
+
                 self.log(f"Evaluation batch {batch_index}: loss sum={total_loss.item():.5f}, "
                          f"weight sum={total_weight.item():.5f}.", level=2)
 
                 batch_losses.append(self._detach_loss_summary(batch_loss))
 
-        return self._summarise_epoch(batch_losses, epoch_data, per_task=per_task)
+        epoch_loss, epoch_metrics = self._summarise_epoch(batch_losses, epoch_data, per_task=per_task)
+
+        return epoch_loss, epoch_metrics, uncertainties
 
     def predict(self, dataloader: Iterable[dict]) -> npt.NDArray:
         """
@@ -1942,7 +1959,8 @@ class UncertainRegressionUnit(RegressionUnit):
             torch.cat(scales, dim=0).detach().cpu().numpy(),
         )
 
-    def loss(self, y_pred: Tensor, y_true: Tensor, y_wgts: Tensor, y_rel: Tensor, group: Iterable[Any] | None = None):
+    def loss(self, y_pred: Tensor, y_true: Tensor, y_wgts: Tensor, y_rel: Tensor,
+             group: Iterable[Any] | None = None) -> LossSummary:
         """
         Calculate a masked and weighted censored loss.
 
@@ -1970,11 +1988,6 @@ class UncertainRegressionUnit(RegressionUnit):
             raise RuntimeError("Set a loss function before calculating loss.")
 
         y_mean, y_scale = self._split_prediction(y_pred)
-
-        forward_parameters = inspect.signature(self.loss_fn.forward).parameters
-
-        if "y_scale" not in forward_parameters:
-            raise ValueError("UncertainRegressionUnit requires a loss function with a `y_scale` parameter.")
 
         if y_true.ndim != 2 or y_true.shape[1] != self.num_task:
             raise ValueError(
@@ -2058,10 +2071,10 @@ class UncertainRegressionUnit(RegressionUnit):
                 f"Loss must return one value per prediction. Expected shape {y_mean.shape}, got {elementwise_loss.shape}."
             )
 
-        if not torch.all(torch.isfinite(elementwise_loss)):
-            invalid_loss_count = (~torch.isfinite(elementwise_loss)).sum().item()
+        if not torch.all(torch.isfinite(elementwise_loss[valid_target_mask])):
+            invalid_loss_count = (~torch.isfinite(elementwise_loss[valid_target_mask])).sum().item()
             raise FloatingPointError(
-                f"Loss function produced {invalid_loss_count} non-finite element-wise loss value(s)."
+                f"Loss produced {invalid_loss_count} non-finite element-wise loss value(s) where y_true is finite."
             )
 
         masked_weights = torch.where(
@@ -2075,11 +2088,25 @@ class UncertainRegressionUnit(RegressionUnit):
             torch.zeros_like(elementwise_loss),
         )
 
-        total_loss = weighted_loss.sum()
-        total_weight = masked_weights.sum()
-
         task_loss = weighted_loss.sum(dim=0)
         task_weight = masked_weights.sum(dim=0)
+
+        if self.balance_tasks:
+            active_tasks = task_weight > 0
+
+            if torch.any(active_tasks):
+                task_mean_loss = task_loss[active_tasks] / task_weight[active_tasks].clamp_min(
+                    torch.finfo(task_weight.dtype).eps
+                )
+                total_loss = task_mean_loss.sum()
+                total_weight = active_tasks.sum().to(dtype=task_weight.dtype)
+            else:
+                total_loss = torch.zeros((), device=weighted_loss.device, dtype=weighted_loss.dtype)
+                total_weight = torch.zeros((), device=masked_weights.device, dtype=masked_weights.dtype)
+
+        else:
+            total_loss = weighted_loss.sum()
+            total_weight = masked_weights.sum()
 
         batch_loss: Dict[str, Any] = {
             "Total": (total_loss, total_weight),
@@ -2123,6 +2150,7 @@ class UncertainRegressionUnit(RegressionUnit):
             full_metrics: bool = False, per_task: bool = False, per_group: bool = False):
         """
         Train the model using training loss for early stopping.
+        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
@@ -2191,39 +2219,33 @@ class UncertainRegressionUnit(RegressionUnit):
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training epoch {epoch_number}/{end_epoch}.", level=1)
 
-            train_loss, train_metrics, train_grad_norms, train_uncertainties = self.fit_epoch(
+            train_loss, train_metrics, train_grad_norms, train_scales = self.fit_epoch(
                 dataloader=train_dataloader, full_metrics=full_metrics, per_task=per_task
             )
-            train_eval_loss, train_eval_metrics = self.eval_epoch(
+            train_eval_loss, train_eval_metrics, train_eval_scales = self.eval_epoch(
                 dataloader=train_eval_dataloader, full_metrics=full_metrics, per_task=per_task
             )
-
-            self.logs["optim_loss"].append((epoch_number, train_loss))
-            self.logs["optim_metrics"].append((epoch_number, train_metrics))
-            self.logs["optim_grad_norms"].append((epoch_number, train_grad_norms))
-            self.logs["optim_uncertainty"].append((epoch_number, train_uncertainties))
-
-            self.logs["train_loss"].append((epoch_number, train_eval_loss))
-            self.logs["train_metrics"].append((epoch_number, train_eval_metrics))
 
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="optimization",
                 loss=train_loss,
                 metrics=train_metrics,
-                gradient_norms=train_grad_norms,
-                uncertainties=train_uncertainties,
                 per_task=per_task,
                 per_group=per_group,
+                kwargs={
+                    "gradient_norms": train_grad_norms,
+                    "scales": train_scales
+                }
             )
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="training",
                 loss=train_eval_loss,
                 metrics=train_eval_metrics,
-                gradient_norms=train_grad_norms,
                 per_task=per_task,
                 per_group=per_group,
+                kwargs={"scales": train_eval_scales}
             )
 
             self._step_scheduler(train_eval_loss["Total"])
@@ -2289,6 +2311,7 @@ class UncertainRegressionUnit(RegressionUnit):
                  eval_full_metrics: bool = True, per_task: bool = False, per_group: bool = False):
         """
         Train and evaluate the model, using evaluation loss for early stopping.
+        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
@@ -2361,40 +2384,31 @@ class UncertainRegressionUnit(RegressionUnit):
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch}.", level=1)
 
-            train_loss, train_metrics, train_grad_norms, train_uncertainties = self.fit_epoch(
+            train_loss, train_metrics, train_grad_norms, train_scales = self.fit_epoch(
                 train_dataloader, full_metrics=train_full_metrics, per_task=per_task
             )
 
-            train_eval_loss, train_eval_metrics = self.eval_epoch(
+            train_eval_loss, train_eval_metrics, train_eval_scales = self.eval_epoch(
                 dataloader=train_eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
             )
 
-            eval_loss, eval_metrics = self.eval_epoch(
+            eval_loss, eval_metrics, eval_scales = self.eval_epoch(
                 eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
             )
 
             self._step_scheduler(eval_loss["Total"])
-
-            self.logs["optim_loss"].append((epoch_number, train_loss))
-            self.logs["optim_metrics"].append((epoch_number, train_metrics))
-            self.logs["optim_grad_norms"].append((epoch_number, train_grad_norms))
-            self.logs["optim_uncertainties"].append((epoch_number, train_uncertainties))
-
-            self.logs["train_loss"].append((epoch_number, train_eval_loss))
-            self.logs["train_metrics"].append((epoch_number, train_eval_metrics))
-
-            self.logs["eval_loss"].append((epoch_number, eval_loss))
-            self.logs["eval_metrics"].append((epoch_number, eval_metrics))
 
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="optimization",
                 loss=train_loss,
                 metrics=train_metrics,
-                gradient_norms=train_grad_norms,
-                uncertainties=train_uncertainties,
                 per_task=per_task,
                 per_group=per_group,
+                kwargs={
+                    "gradient_norms": train_grad_norms,
+                    "scales": train_scales
+                }
             )
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
@@ -2403,6 +2417,9 @@ class UncertainRegressionUnit(RegressionUnit):
                 metrics=train_eval_metrics,
                 per_task=per_task,
                 per_group=per_group,
+                kwargs={
+                    "scales": train_eval_scales
+                }
             )
 
             _ = self._record_epoch_metrics(
@@ -2412,6 +2429,9 @@ class UncertainRegressionUnit(RegressionUnit):
                 metrics=eval_metrics,
                 per_task=per_task,
                 per_group=per_group,
+                kwargs={
+                    "scales": eval_scales
+                }
             )
             current_loss = eval_loss["Total"]
 
@@ -2468,77 +2488,31 @@ class UncertainRegressionUnit(RegressionUnit):
             write_pl(self.logs_df, logs_path)
         self.log("Training and evaluation completed.", level=1)
 
-    def _record_epoch_metrics(self, epoch_number: int, phase: str, loss: LossSummary, metrics: Dict[str, Any],
-                              gradient_norms: List[float] | None = None, uncertainties: List[float] | None = None,
-                              per_task: bool = False, per_group: bool = False, append: bool = True) -> list[dict]:
+    def set_loss_function(self, loss_fn: Callable, loss_params: dict | None = None) -> None:
         """
-        Append epoch-level losses and metrics to the metric log.
+        Instantiate an element-wise loss function.
+
+        The loss function must use `reduction="none"`. Censored losses must accept `y_rel` as positional argument.
 
         Parameters
         ----------
-        epoch_number: int
-            Epoch associated with the observations.
-        phase: str
-            Training phase.
-        loss: dict
-            Normalized total, task, and optional group losses.
-        metrics: dict
-            Total and task-level performance metrics.
-        gradient_norms: List[float]
-            Per-batch gradient norms.
-        uncertainties: List[float]
-            Per-batch uncertainties
-        per_task: bool
-            Whether to save per-task logs
-        per_group: bool
-            Whether to save per-group logs
-        append: bool
-            Whether to append the results to self.logs_df
+        loss_fn: callable
+            Loss-function class or callable used to instantiate the loss module.
+        loss_params: dict, optional
+            Additional loss-function keyword parameters.
         """
-        records = []
+        if not callable(loss_fn):
+            raise ValueError("Loss function must be callable.")
 
-        def add_record(task: str, metric: str, value: Any) -> None:
-            if isinstance(value, (int, float, np.number)):
-                records.append({
-                    "model_name": self.model_name,
-                    "model_id": self.model_id,
-                    "epoch": epoch_number,
-                    "phase": phase,
-                    "task": task,
-                    "metric": metric,
-                    "value": float(value),
-                })
+        params = {"reduction": "none", **(loss_params or {})}
+        self.loss_fn = loss_fn(**params)
 
-        add_record("Total", "loss", loss["Total"])
+        if getattr(self.loss_fn, "reduction", None) != "none":
+            raise ValueError("Loss function must use reduction='none'.")
 
-        for metric, value in metrics.get("Total", {}).items():
-            add_record("Total", metric, value)
+        forward_parameters = inspect.signature(self.loss_fn.forward).parameters
 
-        if per_task:
-            for task_index, task_loss in enumerate(loss["Task"]):
-                add_record(f"Task_{task_index}", "loss", task_loss)
-            for task, task_metrics in metrics.get("Task", {}).items():
-                for metric, value in task_metrics.items():
-                    add_record(task, metric, value)
+        if "y_scale" not in forward_parameters:
+            raise ValueError("UncertainRegressionUnit requires a loss function with a `y_scale` parameter.")
 
-        if per_group:
-            for group, group_loss in loss.get("Group", {}).items():
-                add_record(f"Group_{group}", "loss", group_loss)
-
-        if gradient_norms:
-            add_record("Total", "gradient_norm_mean", np.mean(gradient_norms))
-            add_record("Total", "gradient_norm_max", np.max(gradient_norms))
-
-        if uncertainties:
-            add_record("Total", "uncertainty_mean", np.mean(uncertainties))
-            add_record("Total", "uncertainty_max", np.max(uncertainties))
-
-        if phase == "training" and self.optimizer is not None:
-            add_record("Total", "learning_rate", self.optimizer.param_groups[0]["lr"])
-
-        if records and append:
-            self.logs_df = pl.concat(
-                (self.logs_df, pl.DataFrame(records, schema=self.logs_df.schema)),
-                how="vertical",
-            )
-        return records
+        self.censored_loss = "y_rel" in forward_parameters

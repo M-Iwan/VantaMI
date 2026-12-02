@@ -20,8 +20,8 @@ class SingleGNN(RegressionUnit):
     """
 
     def __init__(self, device: str, node_input_size: int, cov_gnn_params: dict, lin_params: dict, num_task: int,
-                 autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
-                 max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42, model_name: str = "SingleGNN"):
+                 autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0,
+                 verbose: int = 1, seed: int | None = 42, model_name: str = "SingleGNN", balance_tasks: bool = False):
 
         """
         Initialize SingleGNN class
@@ -48,11 +48,13 @@ class SingleGNN(RegressionUnit):
             Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
         model_name: str, optional
             Name of the model
+        balance_tasks: bool, default=False
+            Whether to automatically balance gradient contributions from tasks
         """
 
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
+                         seed=seed, balance_tasks=balance_tasks)
 
         self.node_input_size = node_input_size
         self.cov_input_size = cov_gnn_params["input_dim"]
@@ -110,7 +112,8 @@ class DualGNN(RegressionUnit):
 
     def __init__(self, device: str, node_input_size: int, cov_gnn_params: dict, spatial_gnn_params: dict,
                  lin_params: dict, num_task: int, autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
-                 max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42, model_name: str = "DualGNN"):
+                 max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42, model_name: str = "DualGNN",
+                 balance_tasks: bool = False):
 
         """
         Initialize DualGNN class
@@ -139,11 +142,13 @@ class DualGNN(RegressionUnit):
             Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
         model_name: str, optional
             Name of the model
+        balance_tasks: bool, default=False
+            Whether to automatically balance gradient contributions from tasks
         """
 
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
+                         seed=seed, balance_tasks=balance_tasks)
 
         self.node_input_size = node_input_size
         self.cov_input_size = cov_gnn_params["input_dim"]
@@ -216,10 +221,10 @@ class AngularGNN(RegressionUnit):
     Dual channel covalent/spatial graph neural network with added Angle ACSF.
     """
 
-    def __init__(self, device: str, node_input_size: int, abf_input_size: int, cov_gnn_params: dict, spatial_gnn_params: dict,
-                 lin_params: dict, num_task: int, autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
-                 max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42,
-                 model_name: str = "AngularGNN"):
+    def __init__(self, device: str, node_input_size: int, abf_input_size: int, cov_gnn_params: dict,
+                 spatial_gnn_params: dict, lin_params: dict, num_task: int, autocast: bool = False,
+                 autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0, verbose: int = 1,
+                 seed: int | None = 42, model_name: str = "AngularGNN", balance_tasks: bool = False):
 
         """
         Initialize AngularGNN class
@@ -248,11 +253,13 @@ class AngularGNN(RegressionUnit):
             Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
         model_name: str, optional
             Name of the model
+        balance_tasks: bool, default=False
+            Whether to automatically balance gradient contributions from tasks
         """
 
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
+                         seed=seed, balance_tasks=balance_tasks)
 
         self.node_input_size = node_input_size
         self.abf_input_size = abf_input_size
@@ -475,11 +482,11 @@ class SingleAssayGNN(_DescriptorAssayGNN, SingleGNN):
                  fusion_size: int = 512, attention_heads: int = 8, attention_dropout: float = 0.1,
                  autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
                  max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42,
-                 model_name: str = "SingleAssayGNN") -> None:
+                 model_name: str = "SingleAssayGNN", balance_tasks: bool = False) -> None:
         super().__init__(device=device, node_input_size=node_input_size, cov_gnn_params=cov_gnn_params,
                          lin_params=lin_params, num_task=num_task, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed, model_name=model_name)
+                         seed=seed, model_name=model_name, balance_tasks=balance_tasks)
 
         self.gnn_out_size = self.cov_gnn_out_size
         self._init_fusion(descriptor_key=descriptor_key, descriptor_input_size=descriptor_input_size,
@@ -532,10 +539,11 @@ class UncertainSingleAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
                  fusion_size: int = 512, attention_heads: int = 8, attention_dropout: float = 0.1,
                  autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
                  max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42,
-                 min_scale: float = 1e-4, model_name: str = "UncertainSingleAssayGNN") -> None:
+                 min_scale: float = 1e-4, model_name: str = "UncertainSingleAssayGNN",
+                 balance_tasks: bool = False) -> None:
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed, min_scale=min_scale)
+                         seed=seed, min_scale=min_scale, balance_tasks=balance_tasks)
 
         self.node_input_size = node_input_size
         self.cov_input_size = cov_gnn_params["input_dim"]
@@ -583,11 +591,11 @@ class DualAssayGNN(_DescriptorAssayGNN, DualGNN):
                  assay_input_size: int | None = None, fusion: str = "concat", fusion_size: int = 512,
                  attention_heads: int = 8, attention_dropout: float = 0.1, autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0, verbose: int = 1,
-                 seed: int | None = 42, model_name: str = "DualAssayGNN") -> None:
+                 seed: int | None = 42, model_name: str = "DualAssayGNN", balance_tasks: bool = False) -> None:
         super().__init__(device=device, node_input_size=node_input_size, cov_gnn_params=cov_gnn_params,
                          spatial_gnn_params=spatial_gnn_params, lin_params=lin_params, num_task=num_task,
                          autocast=autocast, autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm,
-                         verbose=verbose, seed=seed, model_name=model_name)
+                         verbose=verbose, seed=seed, model_name=model_name, balance_tasks=balance_tasks)
 
         self._init_fusion(descriptor_key=descriptor_key, descriptor_input_size=descriptor_input_size,
                           assay_key=assay_key, assay_input_size=assay_input_size, fusion=fusion,
@@ -638,10 +646,10 @@ class UncertainDualAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
                  attention_heads: int = 8, attention_dropout: float = 0.1, autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0, verbose: int = 1,
                  seed: int | None = 42, min_scale: float = 1e-4,
-                 model_name: str = "UncertainDualAssayGNN") -> None:
+                 model_name: str = "UncertainDualAssayGNN", balance_tasks: bool = False) -> None:
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed, min_scale=min_scale)
+                         seed=seed, min_scale=min_scale, balance_tasks=balance_tasks)
 
         self.node_input_size = node_input_size
         self.cov_input_size = cov_gnn_params["input_dim"]
@@ -705,12 +713,12 @@ class AngularAssayGNN(_DescriptorAssayGNN, AngularGNN):
                  assay_input_size: int | None = None, fusion: str = "concat", fusion_size: int = 512,
                  attention_heads: int = 8, attention_dropout: float = 0.1, autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0, verbose: int = 1,
-                 seed: int | None = 42, model_name: str = "AngularAssayGNN") -> None:
+                 seed: int | None = 42, model_name: str = "AngularAssayGNN", balance_tasks: bool = False) -> None:
         super().__init__(device=device, node_input_size=node_input_size, abf_input_size=abf_input_size,
                          cov_gnn_params=cov_gnn_params, spatial_gnn_params=spatial_gnn_params,
                          lin_params=lin_params, num_task=num_task, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed, model_name=model_name)
+                         seed=seed, model_name=model_name, balance_tasks=balance_tasks)
 
         self._init_fusion(descriptor_key=descriptor_key, descriptor_input_size=descriptor_input_size,
                           assay_key=assay_key, assay_input_size=assay_input_size, fusion=fusion,
@@ -762,10 +770,10 @@ class UncertainAngularAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
                  attention_heads: int = 8, attention_dropout: float = 0.1, autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0, verbose: int = 1,
                  seed: int | None = 42, min_scale: float = 1e-4,
-                 model_name: str = "UncertainAngularAssayGNN") -> None:
+                 model_name: str = "UncertainAngularAssayGNN", balance_tasks: bool = False) -> None:
         super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed, min_scale=min_scale)
+                         seed=seed, min_scale=min_scale, balance_tasks=balance_tasks)
 
         self.node_input_size = node_input_size
         self.abf_input_size = abf_input_size
