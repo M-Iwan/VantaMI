@@ -1,4 +1,4 @@
-# [0.6.2]: XX-XX-2026
+# [0.6.2]: XX-12-2026
 
 [Added]
 
@@ -8,17 +8,21 @@
 - added support for censored predictions to `Unit`
 - added new model type for predicting mean + uncertainty in NLL style
 - added more custom model implementations for the `IonFlow` project
+- added automated per-batch task loss balancing (fricc you hERG)
 - added new bugs (fruit flies this time)
 
 [Changed]
 
-- changed the behavior of embedding casting in `vantami.data.distance`. Now all type checks and (potential) 
-conversion to ExplicitBitVector are performed in parallel using the same `n_jobs` and `batch_size` args 
+- changed the behavior of embedding casting in `vantami.data.distance`. Now all type checks and (potential)
+  conversion to ExplicitBitVector are performed in parallel using the same `n_jobs` and `batch_size` args
 
 [Fixed]
 
 - fixed a bug in `vantami.data.partition.batch_data` where empty data return statement size didn't match the full one
 
+[Removed]
+
+- removed obsolete .logs attribute of all deep learning models in favor of more friendly .logs_df
 
 # [0.6.1]: 24-11-2026
 
