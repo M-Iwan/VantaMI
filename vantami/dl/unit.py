@@ -23,12 +23,11 @@ from vantami.io import write_pl
 from vantami.ml.score import ece_score
 from vantami.stats.utils import round_to_significant as rts
 
-
 LossSummary = Dict[str, Any]
 LossValue = Tuple[Tensor, Tensor]
 
 
-class MMUnit(nn.Module, ABC):
+class Unit(nn.Module, ABC):
     """
     Abstract base class for multitask deep-learning models.
 
@@ -40,7 +39,7 @@ class MMUnit(nn.Module, ABC):
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float | None = None, verbose: int = 1,
                  seed: int | None = 42) -> None:
         """
-        Initialize the MMUnit.
+        Initialize the Unit.
 
         Parameters
         ----------
@@ -92,7 +91,7 @@ class MMUnit(nn.Module, ABC):
         if seed is not None:
             self.set_seed(seed)
 
-        self.loss_fn: Optional[nn.Module] = None
+        self.loss_fn: nn.Module | None = None
         self.censored_loss: bool = False
         self.optimizer: Optional[torch.optim.Optimizer] = None
         self.scheduler: Optional[Any] = None
@@ -280,7 +279,7 @@ class MMUnit(nn.Module, ABC):
 
     def _record_epoch_metrics(self, epoch_number: int, phase: str, loss: LossSummary, metrics: Dict[str, Any],
                               gradient_norms: List[float] | None = None, per_task: bool = False,
-                              per_group: bool = False, append: bool = True) -> None:
+                              per_group: bool = False, append: bool = True) -> list[dict]:
         """
         Append epoch-level losses and metrics to the metric log.
 
@@ -352,7 +351,7 @@ class MMUnit(nn.Module, ABC):
         """
         Detach total, per-task, and per-group losses
         """
-        detached = {
+        detached: dict[str, Any] = {
             "Total": tuple(value.detach().cpu() for value in loss_summary["Total"]),
             "Task": tuple(value.detach().cpu() for value in loss_summary["Task"]),
         }
@@ -572,7 +571,7 @@ class MMUnit(nn.Module, ABC):
             Whether to calculate full sklearn-like suite of performance metrics.
         per_task: bool
             Whether to calculate per-task metrics
-        per_grop: bool
+        per_group: bool
             Whether to calculate per-group metrics
         """
         if self.loss_fn is None or self.optimizer is None:
@@ -680,7 +679,7 @@ class MMUnit(nn.Module, ABC):
                 self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {patience}.", level=1)
 
                 if patience == 0:
-                    self.log(f"Early stopping at epoch {epoch_number} with minimum loss {self.best_fit_loss:.5f}.", level=1)
+                    self.log(f"Early stopping at epoch {epoch_number} with loss {self.best_fit_loss:.5f}.", level=1)
 
                     if latest_checkpoint_path is not None:
                         self.save(latest_checkpoint_path)
@@ -740,7 +739,7 @@ class MMUnit(nn.Module, ABC):
             Whether to calculate full sklearn-like suite of performance metrics for evaluation data
         per_task: bool
             Whether to calculate per-task metrics
-        per_grop: bool
+        per_group: bool
             Whether to calculate per-group metrics
         """
         if self.loss_fn is None or self.optimizer is None:
@@ -920,7 +919,7 @@ class MMUnit(nn.Module, ABC):
         )
 
         records = self._record_epoch_metrics(
-            epoch_number=self.epoch_number,
+            epoch_number=self.epoch,
             phase="evaluation",
             loss=eval_loss,
             metrics=eval_metrics,
@@ -1204,8 +1203,7 @@ class MMUnit(nn.Module, ABC):
             for key, values in epoch_data.items()
         }
 
-    def set_loss_function(self, loss_fn: Any = torch.nn.BCEWithLogitsLoss,
-                          loss_params: Optional[dict] = None) -> None:
+    def set_loss_function(self, loss_fn: nn.Module, loss_params: dict | None = None) -> None:
         """
         Instantiate an element-wise loss function.
 
@@ -1214,7 +1212,7 @@ class MMUnit(nn.Module, ABC):
 
         Parameters
         ----------
-        loss_fn: callable, default=torch.nn.BCEWithLogitsLoss
+        loss_fn: callable
             Loss-function class or callable used to instantiate the loss module.
         loss_params: dict, optional
             Additional loss-function keyword parameters.
@@ -1231,7 +1229,8 @@ class MMUnit(nn.Module, ABC):
         forward_parameters = inspect.signature(self.loss_fn.forward).parameters
         self.censored_loss = "y_rel" in forward_parameters
 
-    def set_optimizer(self, optimizer_class: Any = torch.optim.AdamW, optimizer_params: Optional[dict] = None) -> None:
+    def set_optimizer(self, optimizer_class: torch.optim.Optimizer = torch.optim.AdamW,
+                      optimizer_params: dict | None = None) -> None:
         """
         Instantiate the model optimizer.
         """
@@ -1398,7 +1397,7 @@ class MMUnit(nn.Module, ABC):
         self.torch_rng_state = torch.get_rng_state()
 
 
-class MMClassificationUnit(MMUnit):
+class ClassificationUnit(Unit):
     """
     Class for binary classification multitask deep-learning models.
     """
@@ -1408,7 +1407,7 @@ class MMClassificationUnit(MMUnit):
                  seed: int | None = 42) -> None:
 
         """
-        Initialize the MMClassificationUnit.
+        Initialize the ClassificationUnit.
 
         Parameters
         ----------
@@ -1555,7 +1554,7 @@ class MMClassificationUnit(MMUnit):
         return metrics
 
 
-class MMRegressionUnit(MMUnit):
+class RegressionUnit(Unit):
     """
     Class for regression multitask deep-learning models.
     """
@@ -1564,7 +1563,7 @@ class MMRegressionUnit(MMUnit):
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float | None = None, verbose: int = 1,
                  seed: int | None = 42) -> None:
         """
-        Initialize the MMRegressionUnit.
+        Initialize the RegressionUnit.
 
         Parameters
         ----------
@@ -1673,7 +1672,7 @@ class MMRegressionUnit(MMUnit):
         return metrics
 
 
-class UncertainMMRegressionUnit(MMRegressionUnit):
+class UncertainRegressionUnit(RegressionUnit):
     """
     Class for uncertainty-aware censored multitask regression models.
     """
@@ -1683,7 +1682,7 @@ class UncertainMMRegressionUnit(MMRegressionUnit):
                  max_grad_norm: float | None = None, verbose: int = 1, seed: int | None = 42,
                  min_scale: float = 1e-4) -> None:
         """
-        Initialize the UncertainMMRegressionUnit.
+        Initialize the UncertainRegressionUnit.
 
         Parameters
         ----------
@@ -1975,7 +1974,7 @@ class UncertainMMRegressionUnit(MMRegressionUnit):
         forward_parameters = inspect.signature(self.loss_fn.forward).parameters
 
         if "y_scale" not in forward_parameters:
-            raise ValueError("UncertainMMRegressionUnit requires a loss function with a `y_scale` parameter.")
+            raise ValueError("UncertainRegressionUnit requires a loss function with a `y_scale` parameter.")
 
         if y_true.ndim != 2 or y_true.shape[1] != self.num_task:
             raise ValueError(
@@ -2143,7 +2142,7 @@ class UncertainMMRegressionUnit(MMRegressionUnit):
             Whether to calculate full sklearn-like suite of performance metrics.
         per_task: bool
             Whether to calculate per-task metrics
-        per_grop: bool
+        per_group: bool
             Whether to calculate per-group metrics
         """
         if self.loss_fn is None or self.optimizer is None:
@@ -2313,7 +2312,7 @@ class UncertainMMRegressionUnit(MMRegressionUnit):
             Whether to calculate full sklearn-like suite of performance metrics for evaluation data
         per_task: bool
             Whether to calculate per-task metrics
-        per_grop: bool
+        per_group: bool
             Whether to calculate per-group metrics
         """
         if self.loss_fn is None or self.optimizer is None:
@@ -2469,10 +2468,9 @@ class UncertainMMRegressionUnit(MMRegressionUnit):
             write_pl(self.logs_df, logs_path)
         self.log("Training and evaluation completed.", level=1)
 
-
     def _record_epoch_metrics(self, epoch_number: int, phase: str, loss: LossSummary, metrics: Dict[str, Any],
                               gradient_norms: List[float] | None = None, uncertainties: List[float] | None = None,
-                              per_task: bool = False, per_group: bool = False, append: bool = True) -> None:
+                              per_task: bool = False, per_group: bool = False, append: bool = True) -> list[dict]:
         """
         Append epoch-level losses and metrics to the metric log.
 

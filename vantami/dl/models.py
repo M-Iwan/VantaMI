@@ -6,7 +6,7 @@ import torch
 from torch import Tensor, nn
 from torch_geometric.nn import global_mean_pool
 
-from vantami.dl.unit import MMRegressionUnit, UncertainMMRegressionUnit
+from vantami.dl.unit import RegressionUnit, UncertainRegressionUnit
 from vantami.dl.modules import build_graph_layers, build_linear_layers
 
 
@@ -14,7 +14,7 @@ LossSummary = Dict[str, Any]
 LossValue = Tuple[Tensor, Tensor]
 
 
-class SingleGNN(MMRegressionUnit):
+class SingleGNN(RegressionUnit):
     """
     Single channel covalent graph neural network.
     """
@@ -103,7 +103,7 @@ class SingleGNN(MMRegressionUnit):
         return x_out
 
 
-class DualGNN(MMRegressionUnit):
+class DualGNN(RegressionUnit):
     """
     Dual channel covalent/spatial graph neural network.
     """
@@ -211,7 +211,7 @@ class DualGNN(MMRegressionUnit):
         return x_out
 
 
-class AngularGNN(MMRegressionUnit):
+class AngularGNN(RegressionUnit):
     """
     Dual channel covalent/spatial graph neural network with added Angle ACSF.
     """
@@ -518,7 +518,7 @@ class SingleAssayGNN(_DescriptorAssayGNN, SingleGNN):
         return self.prediction_heads(x)
 
 
-class UncertainSingleAssayGNN(_DescriptorAssayGNN, UncertainMMRegressionUnit):
+class UncertainSingleAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
     """
     Covalent graph neural network with optional embeddings and predictive uncertainty.
     """
@@ -623,7 +623,7 @@ class DualAssayGNN(_DescriptorAssayGNN, DualGNN):
         return self.prediction_heads(x)
 
 
-class UncertainDualAssayGNN(_DescriptorAssayGNN, UncertainMMRegressionUnit):
+class UncertainDualAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
     """
     Covalent and spatial graph neural network with optional embeddings and predictive uncertainty.
     """
@@ -746,7 +746,7 @@ class AngularAssayGNN(_DescriptorAssayGNN, AngularGNN):
         return self.prediction_heads(x)
 
 
-class UncertainAngularAssayGNN(_DescriptorAssayGNN, UncertainMMRegressionUnit):
+class UncertainAngularAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
     """
     Angular covalent and spatial graph neural network with optional embeddings and predictive uncertainty.
     """

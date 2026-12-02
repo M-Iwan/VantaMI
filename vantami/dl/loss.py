@@ -11,15 +11,15 @@ class CensoredMSELoss(nn.MSELoss):
     EXACT = 0
     LOWER = 1
 
-    def forward(self, y_pred: Tensor, y_true: Tensor, y_rel: Tensor) -> Tensor:
+    def forward(self, input: Tensor, target: Tensor, y_rel: Tensor) -> Tensor:
         """
         Calculate an element-wise censored mean squared error loss.
 
         Parameters
         ----------
-        y_pred: torch.Tensor
+        input: torch.Tensor
             Model predictions.
-        y_true: torch.Tensor
+        target: torch.Tensor
             Exact target values or censoring boundaries.
         y_rel: torch.Tensor
             Per-target relation encoding. `-1` denotes smaller than, `0` denotes exact, and `1` denotes greater than.
@@ -29,10 +29,10 @@ class CensoredMSELoss(nn.MSELoss):
         torch.Tensor
             Element-wise loss values with the same shape as `y_pred`.
         """
-        exact_loss = super().forward(y_pred, y_true)
+        exact_loss = super().forward(input, target)
 
-        upper_violation = torch.relu(y_pred - y_true)
-        lower_violation = torch.relu(y_true - y_pred)
+        upper_violation = torch.relu(input - target)
+        lower_violation = torch.relu(target - input)
 
         upper_loss = upper_violation.square()
         lower_loss = lower_violation.square()
@@ -57,15 +57,15 @@ class CensoredHuberLoss(nn.SmoothL1Loss):
     EXACT = 0
     LOWER = 1
 
-    def forward(self, y_pred: Tensor, y_true: Tensor, y_rel: Tensor) -> Tensor:
+    def forward(self, input: Tensor, target: Tensor, y_rel: Tensor) -> Tensor:
         """
         Calculate an element-wise censored Smooth L1 loss.
 
         Parameters
         ----------
-        y_pred: torch.Tensor
+        input: torch.Tensor
             Model predictions.
-        y_true: torch.Tensor
+        target: torch.Tensor
             Exact target values or censoring boundaries.
         y_rel: torch.Tensor
             Per-target relation encoding. `-1` denotes smaller than, `0` denotes exact, and `1` denotes greater than.
@@ -75,11 +75,11 @@ class CensoredHuberLoss(nn.SmoothL1Loss):
         torch.Tensor
             Element-wise loss values with the same shape as `y_pred`.
         """
-        exact_loss = super().forward(y_pred, y_true)
+        exact_loss = super().forward(input, target)
 
-        zero = torch.zeros_like(y_pred)
-        upper_violation = torch.relu(y_pred - y_true)
-        lower_violation = torch.relu(y_true - y_pred)
+        zero = torch.zeros_like(input)
+        upper_violation = torch.relu(input - target)
+        lower_violation = torch.relu(target - input)
 
         upper_loss = super().forward(upper_violation, zero)
         lower_loss = super().forward(lower_violation, zero)
@@ -108,21 +108,11 @@ class CensoredGaussianNLLLoss(nn.Module):
     EXACT = 0
     LOWER = 1
 
-    def __init__(self, reduction: str = "none") -> None:
+    def __init__(self):
         """
         Initialize the CensoredGaussianNLLLoss.
-
-        Parameters
-        ----------
-        reduction: str, default="none"
-            Reduction applied to loss values. Only `none` is supported.
         """
         super().__init__()
-
-        if reduction != "none":
-            raise ValueError("CensoredGaussianNLLLoss requires reduction='none'.")
-
-        self.reduction = reduction
 
     def forward(self, y_mean: Tensor, y_scale: Tensor, y_true: Tensor, y_rel: Tensor) -> Tensor:
         """
