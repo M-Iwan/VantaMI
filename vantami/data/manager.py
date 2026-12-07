@@ -46,7 +46,8 @@ class KFoldManager:
         Name of the column containing sample weights, if provided.
     groups_col: str | None
         Name of the column containing groups, if provided.
-
+    id_col: str | None
+        Name of the column containing record ids, if provided.
     x_array: Dict[str, npt.NDArray]
         Dictionary mapping column names to 2D arrays of features.
     y_true: npt.NDArray
@@ -57,6 +58,8 @@ class KFoldManager:
         1D array of group assignments.
     s_array: npt.NDArray
         1D array of SMILES strings.
+    i_array: npt.NDArray
+        1D array of record indices.
     splits: npt.NDArray
         Fold assignments for each sample.
     folds: npt.NDArray
@@ -83,7 +86,8 @@ class KFoldManager:
     """
 
     def __init__(self, df: pl.DataFrame, smiles_col: str, features_col: str | List[str], target_col: str, fold_col: str,
-                 test_fold: int, weights_col: str | None = None, groups_col: str | None = None):
+                 test_fold: int, weights_col: str | None = None, groups_col: str | None = None,
+                 id_col: str | None = None):
 
         if isinstance(features_col, str):
             features_col = [features_col]
@@ -93,6 +97,8 @@ class KFoldManager:
             required_cols.append(weights_col)
         if groups_col is not None:
             required_cols.append(groups_col)
+        if id_col is not None:
+            required_cols.append(id_col)
 
         missing_cols = [col for col in required_cols if col not in df.columns]
         if missing_cols:
@@ -106,20 +112,15 @@ class KFoldManager:
         self.test_fold = test_fold
         self.weights_col = weights_col
         self.groups_col = groups_col
+        self.id_col = id_col
 
         self.x_array = {f_col: np.vstack(self.df[f_col].to_numpy()) for f_col in self.features_col}
         self.y_true = self.df[self.target_col].to_numpy()  # 1D numpy array
         self.s_array = self.df[self.smiles_col].to_numpy()  # 1D numpy array
 
-        if self.weights_col is not None:
-            self.w_array = self.df[self.weights_col].to_numpy()  # 1D numpy array
-        else:
-            self.w_array = None
-
-        if self.groups_col is not None:
-            self.g_array = self.df[self.groups_col].to_numpy()  # 1D numpy array of whatever
-        else:
-            self.g_array = None
+        self.w_array = self.df[self.weights_col].to_numpy() if self.weights_col is not None else None
+        self.g_array = self.df[self.groups_col].to_numpy() if self.groups_col is not None else None
+        self.i_array = self.df[self.id_col].to_numpy() if self.id_col is not None else None
 
         self.splits = self.df[self.fold_col].to_numpy()
         all_folds = sorted(np.unique(self.splits))
@@ -165,7 +166,7 @@ class KFoldManager:
             "x_array": {f_col: self.x_array[f_col][idx, :] for f_col in self.features_col},
             "y_true": self.y_true[idx],
             "sample_weight": self.w_array[idx] if self.w_array is not None else None,
-            "groups": self.g_array[idx] if self.g_array is not None else None
+            "groups": self.g_array[idx] if self.g_array is not None else None,
         }
 
     def get_test_data(self) -> Dict[str, Any]:
@@ -173,7 +174,7 @@ class KFoldManager:
             "x_array": {f_col: self.x_array[f_col][self.test_idxs, :] for f_col in self.features_col},
             "y_true": self.y_true[self.test_idxs],
             "sample_weight": self.w_array[self.test_idxs] if self.w_array is not None else None,
-            "groups": self.g_array[self.test_idxs] if self.g_array is not None else None
+            "groups": self.g_array[self.test_idxs] if self.g_array is not None else None,
         }
 
     def get_non_test_data(self) -> Dict[str, Any]:
@@ -181,7 +182,7 @@ class KFoldManager:
             "x_array": {f_col: self.x_array[f_col][self.non_test_idxs, :] for f_col in self.features_col},
             "y_true": self.y_true[self.non_test_idxs],
             "sample_weight": self.w_array[self.non_test_idxs] if self.w_array is not None else None,
-            "groups": self.g_array[self.non_test_idxs] if self.g_array is not None else None
+            "groups": self.g_array[self.non_test_idxs] if self.g_array is not None else None,
         }
 
     def get_train_smiles(self, fold: int):
@@ -195,6 +196,18 @@ class KFoldManager:
 
     def get_non_test_smiles(self):
         return self.s_array[self.non_test_idxs]
+
+    def get_train_ids(self, fold: int):
+        return self.i_array[self.train_idxs[fold]]
+
+    def get_eval_ids(self, fold: int):
+        return self.i_array[self.eval_idxs[fold]]
+
+    def get_test_ids(self):
+        return self.i_array[self.test_idxs]
+
+    def get_non_test_ids(self):
+        return self.i_array[self.non_test_idxs]
 
 
 class TTManager:
@@ -217,6 +230,8 @@ class TTManager:
         Name of the column containing sample weights, if provided.
     groups_col: str | None
         Name of the column containing groups, if provided.
+    id_col: str | None
+        Name of the column containing record ids, if provided.
 
     Attributes
     ----------
@@ -234,7 +249,6 @@ class TTManager:
         Name of the column containing sample weights, if provided.
     groups_col: str | None
         Name of the column containing groups, if provided.
-
     x_array: Dict[str, npt.NDArray]
         Dictionary mapping column names to 2D arrays of features.
     y_true: npt.NDArray
@@ -245,6 +259,8 @@ class TTManager:
         1D array of group assignments.
     s_array: npt.NDArray
         1D array of SMILES strings.
+    i_array: npt.NDArray
+        1D array of record indices.
     train_idxs: Dict
         Row indices for train samples
     test_idxs: npt.NDArray
@@ -259,7 +275,8 @@ class TTManager:
     """
 
     def __init__(self, df: pl.DataFrame, smiles_col: str, features_col: str | List[str], target_col: str,
-                 set_col: str, weights_col: str | None = None, groups_col: str | None = None):
+                 set_col: str, weights_col: str | None = None, groups_col: str | None = None,
+                 id_col: str | None = None):
 
         if isinstance(features_col, str):
             features_col = [features_col]
@@ -269,6 +286,8 @@ class TTManager:
             required_cols.append(weights_col)
         if groups_col is not None:
             required_cols.append(groups_col)
+        if id_col is not None:
+            required_cols.append(id_col)
 
         missing_cols = [col for col in required_cols if col not in df.columns]
         if missing_cols:
@@ -287,15 +306,9 @@ class TTManager:
         self.y_true = self.df[self.target_col].to_numpy()  # 1D numpy array
         self.s_array = self.df[self.smiles_col].to_numpy()  # 1D numpy array
 
-        if self.weights_col is not None:
-            self.w_array = self.df[self.weights_col].to_numpy()  # 1D numpy array
-        else:
-            self.w_array = None
-
-        if self.groups_col is not None:
-            self.g_array = self.df[self.groups_col].to_numpy()  # 1D numpy array of whatever
-        else:
-            self.g_array = None
+        self.w_array = self.df[self.weights_col].to_numpy() if self.weights_col is not None else None
+        self.g_array = self.df[self.groups_col].to_numpy() if self.groups_col is not None else None
+        self.i_array = self.df[self.id_col].to_numpy() if self.id_col is not None else None
 
         self.splits = self.df[self.set_col].to_numpy()
 
@@ -326,3 +339,9 @@ class TTManager:
 
     def get_test_smiles(self):
         return self.s_array[self.test_idxs]
+
+    def get_train_ids(self):
+        return self.i_array[self.train_idxs]
+
+    def get_test_ids(self):
+        return self.i_array[self.test_idxs]
