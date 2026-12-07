@@ -6,13 +6,13 @@ from typing import Dict, Any, List, Union
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Dataset
 from torch_geometric.data import Batch as GeometricBatch
 
-from vantami.dl.dataset import MMDataset, PolarsMMDataset, MMBatch, LMDBGraphDataset, GraphBatch
+from vantami.dl.dataset import MMDataset, PolarsMMDataset, MMBatch, LMDBDataset, LMDBBatch
 
 
-MMDataset_Type = Union[MMDataset, PolarsMMDataset, LMDBGraphDataset]
+MMDataset_Type = Union[MMDataset, PolarsMMDataset, LMDBDataset]
 
 
 class MMLoader:
@@ -22,17 +22,17 @@ class MMLoader:
 
     Parameters
     ----------
-    dataset : MMDataset_Type
+    dataset: MMDataset_Type
         Source dataset.
-    batch_size : int, optional
+    batch_size: int, optional
         Batch size. Default is 32.
-    shuffle : bool, optional
+    shuffle: bool, optional
         Whether to shuffle indices each epoch. Default is True.
-    num_workers : int, optional
+    num_workers: int, optional
         Worker processes for the DataLoader. Default is 1.
-    pin_memory : bool, optional
+    pin_memory: bool, optional
         Passed through to DataLoader. Default is True.
-    drop_last : bool, optional
+    drop_last: bool, optional
         Whether to drop the last incomplete batch. Default is False.
     **kwargs
         Any other keyword arguments forwarded to torch.utils.data.DataLoader.
@@ -120,7 +120,7 @@ class MMLoader:
         ----------
         tokens_list: List[torch.Tensor]
             One 1D int tensor per row (variable length).
-        lengths_list : List[int]
+        lengths_list: List[int]
             True length of each sequence (before padding).
 
         Returns
@@ -150,7 +150,7 @@ class MMLoader:
 
         Returns
         -------
-        batched : Batch or list
+        batched: Batch or list
             Batch.from_data_list(graphs) on success; on failure, the original list and a warning.
         """
         try:
@@ -196,3 +196,37 @@ class GraphLoader(DataLoader):
             prefetch_factor=prefetch_factor,
             **kwargs,
         )
+
+
+class LMDBLoader(DataLoader):
+    """
+    DataLoader preconfigured for `LMDBDataset` and `LMDBBatch.collate_fn`.
+    """
+
+    def __init__(self, dataset: LMDBDataset, *, batch_size: int = 256, shuffle: bool = False, num_workers: int = 0,
+                 pin_memory: bool = True, persistent_workers: bool | None = None, prefetch_factor: int = 1,
+                 **kwargs: Any,) -> None:
+        if not isinstance(dataset, LMDBDataset):
+            raise TypeError("dataset must be an LMDBDataset.")
+
+        if persistent_workers is None:
+            persistent_workers = num_workers > 0
+
+        if persistent_workers and num_workers == 0:
+            raise ValueError("persistent_workers=True requires num_workers > 0.")
+
+        loader_kwargs: dict[str, Any] = {
+            "dataset": dataset,
+            "batch_size": batch_size,
+            "shuffle": shuffle,
+            "num_workers": num_workers,
+            "pin_memory": pin_memory,
+            "persistent_workers": persistent_workers,
+            "collate_fn": LMDBBatch.collate_fn,
+            **kwargs,
+        }
+
+        if num_workers > 0:
+            loader_kwargs["prefetch_factor"] = prefetch_factor
+
+        super().__init__(**loader_kwargs)

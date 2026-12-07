@@ -4,13 +4,10 @@ Multimodal PyTorch datasets backed by Polars or lazily read LMDB stores.
 
 from __future__ import annotations
 
-import os
 from io import BytesIO
 from abc import ABC, abstractmethod
 from collections import defaultdict
 from collections.abc import Sequence
-import pickle
-from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional, Union
 
@@ -22,6 +19,18 @@ import polars as pl
 import torch
 from torch.utils.data import Dataset
 from torch_geometric.data import Batch, Data
+
+from vantami.dl.storage import _fold_key, _record_key
+
+
+_LMDB_SCHEMA_VERSION = 2
+
+_META_KEY = b"__meta__"
+_RECORD_IDS_KEY = b"meta/record_ids"
+
+
+def _deserialize(value: bytes) -> Any:
+    return torch.load(BytesIO(value), map_location="cpu", weights_only=False)
 
 
 class MMDataset(Dataset, ABC):
@@ -158,262 +167,6 @@ class PolarsMMDataset(MMDataset):
         return value
 
 
-class LMDBMMDataset(MMDataset):
-    """
-    Lazy, sample-indexed multimodal dataset backed by LMDB.
-
-    Expected LMDB layout
-    --------------------
-    Reserved metadata key:
-        b"__len__" -> pickled int
-
-    Sample key:
-        index.to_bytes(8, byteorder="big", signed=False)
-
-    Sample value:
-        pickled dictionary whose keys correspond to the *source column names*
-        passed in ``config``.
-
-    Example
-    -------
-    config = {
-        "graph": "graph",
-        "mordred": "target",
-        "molecule_id": "string",
-    }
-
-    record = {
-        "graph": {
-            "x": npt.NDArray,
-            "edge_index": npt.NDArray,
-            "edge_attr": npt.NDArray,
-            "pos": npt.NDArray,
-            "atomic_numbers": npt.NDArray,
-        },
-        "mordred": npt.NDArray,
-        "molecule_id": "mol_12345",
-    }
-    """
-
-    LENGTH_KEY = b"__len__"
-    KEY_WIDTH = 8
-
-    def __init__(self, path: str | Path, config: Dict[str, str], *, subdir: bool = False,
-                 key_fn: Optional[Callable[[int], bytes]] = None, readahead: bool = False,
-                 max_readers: int = 256) -> None:
-        self.path = str(path)
-        self.subdir = subdir
-        self.readahead = readahead
-        self.max_readers = max_readers
-        self.key_fn = key_fn or self.index_to_key
-
-        self._env = None
-        self._owner_pid: Optional[int] = None
-
-        env = self._open_env()
-        try:
-            with env.begin(write=False) as txn:
-                raw_length = txn.get(self.LENGTH_KEY)
-
-            if raw_length is None:
-                raise ValueError(
-                    f"LMDB store < {self.path} > does not contain the required length key < {self.LENGTH_KEY!r} >."
-                )
-
-            self._length = int(pickle.loads(bytes(raw_length)))
-        finally:
-            self.close()
-
-        super().__init__(config)
-
-    @classmethod
-    def index_to_key(cls, index: int) -> bytes:
-        """
-        Encode a non-negative dataset index as a fixed-width LMDB key.
-        """
-        if index < 0:
-            raise ValueError(f"Expected a non-negative index, got {index}.")
-
-        max_index = (1 << (8 * cls.KEY_WIDTH)) - 1
-        if index > max_index:
-            raise ValueError(f"Index < {index} > exceeds the maximum {cls.KEY_WIDTH}-byte unsigned integer.")
-
-        return index.to_bytes(cls.KEY_WIDTH, byteorder="big", signed=False)
-
-    def __getstate__(self):
-        """
-        Prevent an open LMDB environment from being passed to DataLoader workers.
-        """
-        state = self.__dict__.copy()
-        state["_env"] = None
-        state["_owner_pid"] = None
-        return state
-
-    def _open_env(self):
-        """
-        Open a read-only LMDB environment lazily for the current process.
-        """
-        current_pid = os.getpid()
-
-        if self._env is None or self._owner_pid != current_pid:
-            try:
-                import lmdb
-            except ImportError as exc:
-                raise ImportError("< LMDBMMDataset > requires the < lmdb > library.") from exc
-
-            self.close()
-
-            self._env = lmdb.open(
-                self.path,
-                readonly=True,
-                lock=False,
-                readahead=self.readahead,
-                meminit=False,
-                max_readers=self.max_readers,
-                subdir=self.subdir,
-            )
-            self._owner_pid = current_pid
-
-        return self._env
-
-    def close(self) -> None:
-        """
-        Close the read-only LMDB environment for this process.
-        """
-        if self._env is not None:
-            self._env.close()
-
-        self._env = None
-        self._owner_pid = None
-
-    def __del__(self):
-        self.close()
-
-    def __len__(self) -> int:
-        return self._length
-
-    @staticmethod
-    def _to_tensor(value: Any) -> torch.Tensor:
-        """
-        Materialize a dense value as a detached CPU tensor.
-        """
-        if isinstance(value, torch.Tensor):
-            return value.detach().cpu()
-
-        if isinstance(value, np.ndarray):
-            return torch.from_numpy(np.array(value, copy=True))
-
-        return torch.as_tensor(value)
-
-    @classmethod
-    def _to_graph(cls, value: Any):
-        """
-        Materialize an LMDB graph record as PyG Data.
-
-        Accepted graph representations:
-        - an already serialized PyG Data object;
-        - a mapping of Data field names to arrays/tensors/scalars.
-        """
-        try:
-            from torch_geometric.data import Data
-        except ImportError as exc:
-            raise ImportError("Reading graph modalities requires < torch-geometric >.") from exc
-
-        if isinstance(value, Data):
-            return value.clone()
-
-        if not isinstance(value, Mapping):
-            raise TypeError("Graph records must be either PyG Data objects or mappings, got < {type(value)} >.")
-
-        if "edge_index" not in value:
-            raise ValueError("Graph record is missing required field < edge_index >.")
-
-        kwargs: Dict[str, Any] = {}
-
-        for field, field_value in value.items():
-            if isinstance(field_value, (np.ndarray, torch.Tensor, list, tuple)):
-                tensor = cls._to_tensor(field_value)
-
-                if field == "edge_index":
-                    tensor = tensor.to(torch.long)
-
-                kwargs[field] = tensor
-            else:
-                kwargs[field] = field_value
-
-        return Data(**kwargs)
-
-    def _read_record(self, idx: int) -> Mapping[str, Any]:
-        env = self._open_env()
-        key = self.key_fn(idx)
-
-        with env.begin(write=False, buffers=True) as txn:
-            raw = txn.get(key)
-
-        if raw is None:
-            raise KeyError(f"No LMDB record exists for dataset index < {idx} > under key < {key!r} >.")
-
-        record = pickle.loads(bytes(raw))
-
-        if not isinstance(record, Mapping):
-            raise TypeError(f"LMDB record at index < {idx} > must deserialize to a mapping, got < {type(record)} >.")
-
-        return record
-
-    def _get_value(self, batch_key: str, idx: int):
-        record = self._read_record(idx)
-
-        source_column = self.source_columns[batch_key]
-        modality = self.config[batch_key]
-
-        if source_column not in record:
-            raise KeyError(
-                f"LMDB record < {idx} > does not contain < {source_column} > required for batch key < {batch_key} >."
-            )
-
-        value = record[source_column]
-
-        if modality == "graph":
-            return self._to_graph(value)
-
-        if modality in {"descriptor", "image", "target", "sample_weight"}:
-            return self._to_tensor(value)
-
-        return value
-
-    def __getitem__(self, index: int):
-        """
-        Read the LMDB record once, then materialize all configured modalities.
-        """
-        if index < 0:
-            index += len(self)
-
-        if not 0 <= index < len(self):
-            raise IndexError(f"Index < {index} > out of range for dataset of length {len(self)}.")
-
-        record = self._read_record(index)
-        output: Dict[str, Any] = {}
-
-        for batch_key, modality in self.config.items():
-            source_column = self.source_columns[batch_key]
-
-            if source_column not in record:
-                raise KeyError(
-                    f"LMDB record < {index} > does not contain < {source_column} > required for batch key < {batch_key} >."
-                )
-
-            value = record[source_column]
-
-            if modality == "graph":
-                output[batch_key] = self._to_graph(value)
-            elif modality in {"descriptor", "image", "target", "sample_weight"}:
-                output[batch_key] = self._to_tensor(value)
-            else:
-                output[batch_key] = value
-
-        return output
-
-
 class MMBatch:
     """
     Batched sample dictionary with modality-aware convenience methods.
@@ -468,36 +221,22 @@ class MMBatch:
         return f"MMBatch({list(self.data.keys())})"
 
 
-# ============= #
-# Graph-version #
-# ============= #
-
-
-_META_KEY = b"__meta__"
-_RECORD_PREFIX = b"record:"
-
-
-def _deserialize(value: bytes) -> Any:
-    return torch.load(BytesIO(value), map_location="cpu", weights_only=False)
-
-
-def _record_key(record_id: int) -> bytes:
-    return _RECORD_PREFIX + f"{record_id:020d}".encode("ascii")
-
-
-class GraphBatch(dict):
+class LMDBBatch(dict[str, Any]):
     """
-    Dictionary-compatible complete batch for graph models derived from ``MMUnit``.
+    Dictionary-compatible complete batch for graph models.
+
+    Required per-sample fields:
+    - graph
+    - y_true
+    - y_wgts
     """
 
     def __init__(self, **data: Any) -> None:
         super().__init__(data)
 
-    def to(self, device: str | torch.device, non_blocking: bool = False) -> "GraphBatch":
-        """
-        Move tensor-like entries to a device while preserving Python metadata.
-        """
+    def to(self, device: str | torch.device, non_blocking: bool = False):
         moved: dict[str, Any] = {}
+
         for key, value in self.items():
             if isinstance(value, torch.Tensor):
                 moved[key] = value.to(device, non_blocking=non_blocking)
@@ -505,66 +244,85 @@ class GraphBatch(dict):
                 moved[key] = value.to(device, non_blocking=non_blocking)
             else:
                 moved[key] = value
+
         return type(self)(**moved)
 
     @classmethod
-    def collate_fn(cls, samples: Sequence[Mapping[str, Any]]) -> "GraphBatch":
-        """
-        Collate graph samples into a model-ready batch.
-
-        Required fields are ``graph``, ``y_true``, and ``y_wgts``.
-
-        All other fields are collated automatically: tensors are stacked where possible;
-        non-tensor metadata remains row-aligned in a list.
-        """
+    def collate_fn(cls, samples: Sequence[Mapping[str, Any]]):
         if not samples:
             raise ValueError("Cannot collate an empty sequence of samples.")
 
         required = {"graph", "y_true", "y_wgts"}
-        missing = required - set(samples[0])
-        if missing:
-            raise KeyError(f"First sample is missing required field(s): {sorted(missing)}.")
-        for index, sample in enumerate(samples[1:], start=1):
-            absent = required - set(sample)
-            if absent:
-                raise KeyError(f"Sample {index} is missing required field(s): {sorted(absent)}.")
+
+        for sample_index, sample in enumerate(samples):
+            missing = required - set(sample)
+            if missing:
+                raise KeyError(
+                    f"Sample {sample_index} is missing required field(s): {sorted(missing)}."
+                )
 
         result: dict[str, Any] = {
             "graph": Batch.from_data_list([sample["graph"] for sample in samples]),
-            "y_true": torch.stack([sample["y_true"] for sample in samples], dim=0),
-            "y_wgts": torch.stack([sample["y_wgts"] for sample in samples], dim=0),
+            "y_true": torch.stack(
+                [torch.as_tensor(sample["y_true"], dtype=torch.float32) for sample in samples],
+                dim=0,
+            ),
+            "y_wgts": torch.stack(
+                [torch.as_tensor(sample["y_wgts"], dtype=torch.float32) for sample in samples],
+                dim=0,
+            ),
         }
 
         optional_keys = set().union(*(sample.keys() for sample in samples)) - required
+
         for key in optional_keys:
             values = [sample.get(key) for sample in samples]
+
             if all(isinstance(value, torch.Tensor) for value in values):
                 try:
                     result[key] = torch.stack(values, dim=0)
                     continue
                 except RuntimeError:
                     pass
+
             result[key] = values
 
         return cls(**result)
 
 
-_RECORD_IDS_KEY = b"meta/record_ids"
-
-
-class LMDBGraphDataset(Dataset[dict[str, Any]]):
+class LMDBDataset(Dataset[dict[str, Any]]):
     """
-    Read-only map-style dataset for records written by `write_graph_lmdb`.
+    Read-only, map-style graph dataset backed by one LMDB database.
+
+    If neither `fold_schema` nor `folds` is given, the full LMDB is exposed.
+
+    If both are supplied, only records assigned to the requested fold IDs under
+    that schema are exposed.
+
+    Example
+    -------
+    LMDBDataset(
+        "graphs.lmdb",
+        fold_schema="10RandomFold",
+        folds=[1, 2, 3, 4, 5, 6, 7, 8],
+    )
     """
 
-    def __init__(self, lmdb_path: str | Path, *, validate_schema: bool = True) -> None:
+    def __init__(self, lmdb_path: str | Path, *, fold_schema: str | None = None, folds: Sequence[int] | None = None):
         self.lmdb_path = str(Path(lmdb_path))
         self._env: lmdb.Environment | None = None
         self._metadata = self._read_metadata()
-        self._record_ids = self._read_record_ids()
 
-        if validate_schema:
-            self._validate_metadata()
+        if fold_schema is None and folds is None:
+            self._record_ids = self._read_index(_RECORD_IDS_KEY)
+
+        elif fold_schema is not None and folds is not None:
+            self._record_ids = self._read_folds(fold_schema=fold_schema, folds=folds)
+
+        else:
+            raise ValueError(
+                "Provide both fold_schema and folds, or neither to use all LMDB records."
+            )
 
         self.close()
 
@@ -579,73 +337,87 @@ class LMDBGraphDataset(Dataset[dict[str, Any]]):
                 max_readers=2_048,
                 subdir=True,
             )
+
         return self._env
 
     def _read_metadata(self) -> dict[str, Any]:
-        env = self._open_env()
-        with env.begin(write=False) as txn:
+        with self._open_env().begin(write=False) as txn:
             raw = txn.get(_META_KEY)
+
         if raw is None:
             raise ValueError(f"No metadata record found in LMDB: {self.lmdb_path}")
+
         metadata = _deserialize(raw)
+
         if not isinstance(metadata, dict):
             raise TypeError("LMDB metadata must be a dictionary.")
+
+        if metadata.get("schema_version") != _LMDB_SCHEMA_VERSION:
+            raise ValueError(
+                f"Unsupported LMDB schema version: {metadata.get('schema_version')!r}."
+            )
+
         return metadata
 
-    def _read_record_ids(self) -> npt.NDArray:
-        """
-        Load the compact record-ID index written by write_graph_lmdb.
-        """
-        env = self._open_env()
-
-        with env.begin(write=False) as txn:
-            raw = txn.get(_RECORD_IDS_KEY)
+    def _read_index(self, key: bytes) -> npt.NDArray[np.int64]:
+        with self._open_env().begin(write=False) as txn:
+            raw = txn.get(key)
 
         if raw is None:
-            raise ValueError(
-                "LMDB does not contain a record-ID index. "
-                "Rebuild or migrate the LMDB with the updated writer."
-            )
+            raise KeyError(f"Missing LMDB index: {key.decode('utf-8')}")
 
         record_ids = _deserialize(raw)
 
         if not isinstance(record_ids, np.ndarray):
-            raise TypeError("LMDB record-ID index must be a NumPy array.")
-
-        if record_ids.ndim != 1:
-            raise ValueError(
-                "LMDB record-ID index must be one-dimensional, "
-                f"got shape {record_ids.shape}."
-            )
-
-        if record_ids.dtype != np.int64:
             raise TypeError(
-                "LMDB record-ID index must have dtype int64, "
-                f"got {record_ids.dtype}."
+                f"LMDB index {key.decode('utf-8')!r} must be a NumPy array."
             )
 
-        return record_ids
+        return record_ids.astype(np.int64, copy=False)
 
-    def _validate_metadata(self) -> None:
-        if self._metadata.get("schema_version") != 1:
-            raise ValueError(
-                f"Unsupported LMDB schema version: {self._metadata.get('schema_version')!r}."
+    def _read_folds(self, *, fold_schema: str, folds: Sequence[int]) -> npt.NDArray[np.int64]:
+        if fold_schema not in self._metadata["fold_schemas"]:
+            raise KeyError(
+                f"Unknown fold schema {fold_schema!r}. Available schemas: {self._metadata['fold_schemas']}."
             )
-        expected = self._metadata.get("num_records")
-        if expected != len(self._record_ids):
-            raise ValueError(f"LMDB metadata reports {expected} records but found {len(self._record_ids)}.")
+
+        record_ids = [self._read_index(_fold_key(fold_schema, fold_id)) for fold_id in folds]
+
+        if not record_ids:
+            return np.asarray([], dtype=np.int64)
+
+        return np.concatenate(record_ids).astype(np.int64, copy=False)
 
     @property
     def metadata(self) -> dict[str, Any]:
-        """Return a shallow copy of immutable dataset provenance metadata."""
+        """
+        Return a shallow copy of the stored metadata.
+        """
         return dict(self._metadata)
 
     @property
-    def record_ids(self) -> npt.NDArray:
-        """Return read-only record IDs in deterministic LMDB-key order."""
+    def record_ids(self) -> npt.NDArray[np.int64]:
+        """
+        Return read-only record IDs selected for this dataset.
+        """
         record_ids = self._record_ids.view()
         record_ids.flags.writeable = False
         return record_ids
+
+    @property
+    def available_fold_schemas(self) -> tuple[str, ...]:
+        """
+        Return the fold schemas written into this LMDB.
+        """
+        return tuple(self._metadata["fold_schemas"])
+
+    def available_folds(self, fold_schema: str) -> tuple[int, ...]:
+        """
+        Return available fold IDs for one saved schema.
+        """
+        return tuple(
+            self._metadata["fold_values_by_schema"][fold_schema]
+        )
 
     def __len__(self) -> int:
         return len(self._record_ids)
@@ -653,21 +425,29 @@ class LMDBGraphDataset(Dataset[dict[str, Any]]):
     def __getitem__(self, index: int) -> dict[str, Any]:
         if index < 0:
             index += len(self)
+
         if index < 0 or index >= len(self):
             raise IndexError(f"Dataset index {index} is out of range.")
 
         record_id = int(self._record_ids[index])
+
         with self._open_env().begin(write=False) as txn:
             raw = txn.get(_record_key(record_id))
+
         if raw is None:
             raise KeyError(f"LMDB record disappeared for record_id={record_id}.")
 
         sample = _deserialize(raw)
-        if not isinstance(sample, dict) or not isinstance(sample.get("graph"), Data):
+
+        if not isinstance(sample, dict):
             raise TypeError(f"Malformed sample for record_id={record_id}.")
+
+        if not isinstance(sample["graph"], Data):
+            raise TypeError(f"record_id={record_id} does not contain a PyG Data object.")
 
         sample["y_true"] = torch.as_tensor(sample["y_true"], dtype=torch.float32)
         sample["y_wgts"] = torch.as_tensor(sample["y_wgts"], dtype=torch.float32)
+
         return sample
 
     def close(self) -> None:
