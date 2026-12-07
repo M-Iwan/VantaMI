@@ -9,6 +9,8 @@
 - added new model type for predicting mean + uncertainty in NLL style
 - added more custom model implementations for the `IonFlow` project
 - added automated per-batch task loss balancing
+- added `get_*_ids` to `KFoldManager` and `TTManager`
+- added new LMDB-backed storage which allows for arbitrary fold access
 - added new bugs (fruit flies this time)
 
 [Changed]
@@ -19,10 +21,12 @@
 [Fixed]
 
 - fixed a bug in `vantami.data.partition.batch_data` where empty data return statement size didn't match the full one
+- fixed a bug in `vantami.visualize.ecdf` that was caused by new `distance_matrix` behavior
 
 [Removed]
 
 - removed obsolete `.logs` attribute of all deep learning models in favor of more friendly `.logs_df`
+- removed old version of LMDB-backed classes in `dl.loader`, `dl.dataset`, and `dl.storage`
 
 # [0.6.1]: 24-11-2026
 
