@@ -10,7 +10,6 @@ from vantami.data.distance import k_neighbors_distance
 def k_neighbours_ecdf(train_df: pl.DataFrame, test_df: pl.DataFrame, embedding_col: str, metric: str,
                       nearest_k: Optional[List[int]] = None, furthest_k: Optional[List[int]] = None,
                       n_jobs: Optional[int] = 1, save_path: Optional[str] = None, plot_kwargs: Optional[dict] = None):
-
     set_font()
     sns.set_style('whitegrid')
     sns.set_context('paper')
@@ -55,8 +54,8 @@ def k_neighbours_ecdf(train_df: pl.DataFrame, test_df: pl.DataFrame, embedding_c
     if embedding_col not in train_df.columns or embedding_col not in test_df.columns:
         raise KeyError(f'{embedding_col} not found in DataFrame.')
 
-    query_array = np.vstack(test_df[embedding_col].to_numpy())
-    ref_array = np.vstack(train_df[embedding_col].to_numpy())
+    query_array = [array.reshape(-1) for array in test_df[embedding_col].to_numpy()]
+    ref_array = [array.reshape(-1) for array in train_df[embedding_col].to_numpy()]
 
     neighbor_df = k_neighbors_distance(
         query_array=query_array,
@@ -68,7 +67,7 @@ def k_neighbours_ecdf(train_df: pl.DataFrame, test_df: pl.DataFrame, embedding_c
 
     neighbor_df = neighbor_df.unpivot(on=None, variable_name='Aggregation', value_name='Distance')
 
-    g = sns.ecdfplot(data=neighbor_df, x='Distance', hue='Aggregation', palette=palette, hue_order=hue_order)
+    g = sns.ecdfplot(data=neighbor_df.to_pandas(), x='Distance', hue='Aggregation', palette=palette, hue_order=hue_order)
 
     g.set_xlabel(f"{metric.capitalize()} Distance")
     g.set_ylabel('Cumulative Probability')
