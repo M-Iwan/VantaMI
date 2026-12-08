@@ -4,12 +4,12 @@ Multimodal PyTorch datasets backed by Polars or lazily read LMDB stores.
 
 from __future__ import annotations
 
+import os
 from io import BytesIO
 from abc import ABC, abstractmethod
 from collections import defaultdict
-from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, Mapping, Optional, Union
+from typing import Any, Dict, Mapping, Optional, Union, Sequence
 
 import lmdb
 import numpy as np
@@ -229,6 +229,9 @@ class LMDBBatch(dict[str, Any]):
     - graph
     - y_true
     - y_wgts
+
+    Optional per-sample fields with dedicated behavior:
+    - y_rel
     """
 
     def __init__(self, **data: Any) -> None:
@@ -253,29 +256,37 @@ class LMDBBatch(dict[str, Any]):
             raise ValueError("Cannot collate an empty sequence of samples.")
 
         required = {"graph", "y_true", "y_wgts"}
+        batch_size = len(samples)
 
-        for sample_index, sample in enumerate(samples):
-            missing = required - set(sample)
-            if missing:
-                raise KeyError(
-                    f"Sample {sample_index} is missing required field(s): {sorted(missing)}."
-                )
+        sample_keys = set(samples[0].keys())
+        missing_keys = required - sample_keys
+        if missing_keys:
+            raise KeyError(
+                f"Samples are missing required field(s): {sorted(missing_keys)}."
+            )
 
         result: dict[str, Any] = {
             "graph": Batch.from_data_list([sample["graph"] for sample in samples]),
             "y_true": torch.stack(
                 [torch.as_tensor(sample["y_true"], dtype=torch.float32) for sample in samples],
                 dim=0,
-            ),
+            ).reshape(batch_size, -1),
             "y_wgts": torch.stack(
                 [torch.as_tensor(sample["y_wgts"], dtype=torch.float32) for sample in samples],
                 dim=0,
-            ),
+            ).reshape(batch_size, -1),
         }
 
-        optional_keys = set().union(*(sample.keys() for sample in samples)) - required
+        remaining_keys = sample_keys.difference(required)
 
-        for key in optional_keys:
+        if "y_rel" in sample_keys:
+            result["y_rel"] = torch.stack(
+                [torch.as_tensor(sample["y_rel"], dtype=torch.long) for sample in samples],
+                dim=0
+            ).reshape(batch_size, -1)
+            remaining_keys = remaining_keys.difference("y_rel")
+
+        for key in remaining_keys:
             values = [sample.get(key) for sample in samples]
 
             if all(isinstance(value, torch.Tensor) for value in values):
@@ -308,9 +319,12 @@ class LMDBDataset(Dataset[dict[str, Any]]):
     )
     """
 
+    _env_cache: dict[tuple[int, str], lmdb.Environment] = {}
+
     def __init__(self, lmdb_path: str | Path, *, fold_schema: str | None = None, folds: Sequence[int] | None = None):
-        self.lmdb_path = str(Path(lmdb_path))
+        self.lmdb_path = str(Path(lmdb_path).resolve())
         self._env: lmdb.Environment | None = None
+        self._env_pid: int | None = None
         self._metadata = self._read_metadata()
 
         if fold_schema is None and folds is None:
@@ -327,16 +341,23 @@ class LMDBDataset(Dataset[dict[str, Any]]):
         self.close()
 
     def _open_env(self) -> lmdb.Environment:
-        if self._env is None:
-            self._env = lmdb.open(
-                self.lmdb_path,
-                readonly=True,
-                lock=False,
-                readahead=False,
-                meminit=False,
-                max_readers=2_048,
-                subdir=True,
-            )
+        current_pid = os.getpid()
+        cache_key = (current_pid, self.lmdb_path)
+
+        if self._env is None or self._env_pid != current_pid:
+            if cache_key not in self._env_cache:
+                self._env_cache[cache_key] = lmdb.open(
+                    self.lmdb_path,
+                    readonly=True,
+                    lock=False,
+                    readahead=False,
+                    meminit=False,
+                    max_readers=2_048,
+                    subdir=True,
+                )
+
+            self._env = self._env_cache[cache_key]
+            self._env_pid = current_pid
 
         return self._env
 
@@ -381,7 +402,10 @@ class LMDBDataset(Dataset[dict[str, Any]]):
                 f"Unknown fold schema {fold_schema!r}. Available schemas: {self._metadata['fold_schemas']}."
             )
 
-        record_ids = [self._read_index(_fold_key(fold_schema, fold_id)) for fold_id in folds]
+        record_ids = [
+            self._read_index(_fold_key(fold_schema, fold_id))
+            for fold_id in dict.fromkeys(folds)
+        ]
 
         if not record_ids:
             return np.asarray([], dtype=np.int64)
@@ -451,13 +475,13 @@ class LMDBDataset(Dataset[dict[str, Any]]):
         return sample
 
     def close(self) -> None:
-        if self._env is not None:
-            self._env.close()
-            self._env = None
+        self._env = None
+        self._env_pid = None
 
     def __getstate__(self) -> dict[str, Any]:
         state = self.__dict__.copy()
         state["_env"] = None
+        state["_env_pid"] = None
         return state
 
     def __del__(self) -> None:
