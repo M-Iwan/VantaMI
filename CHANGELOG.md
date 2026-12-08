@@ -17,6 +17,7 @@
 
 - changed the behavior of embedding casting in `vantami.data.distance`. Now all type checks and (potential)
   conversion to ExplicitBitVector are performed in parallel using the same `n_jobs` and `batch_size` args
+- changed `.logs` attribute of all deep learning models in favor of dataframe-based logs storage
 
 [Fixed]
 
@@ -25,8 +26,8 @@
 
 [Removed]
 
-- removed obsolete `.logs` attribute of all deep learning models in favor of more friendly `.logs_df`
 - removed old version of LMDB-backed classes in `dl.loader`, `dl.dataset`, and `dl.storage`
+- removed `train_eval_dataloader` argument from all `.fit()` and `.fit_eval()` methods in `dl.unit`
 
 # [0.6.1]: 24-11-2026
 
