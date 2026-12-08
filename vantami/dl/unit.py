@@ -1,9 +1,3 @@
-"""
-TODO: Remove the train_eval_dataloader argument and logic after IonFlow project finishes
-TODO: Rename logs_df to logs after IonFlow project finishes
-"""
-
-
 import inspect
 import datetime
 import warnings
@@ -74,7 +68,7 @@ class Unit(nn.Module, ABC):
         timestamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
 
         self.model_id = f"{self.model_name}_{timestamp}"
-        self.logs_df = pl.DataFrame(schema={
+        self.logs = pl.DataFrame(schema={
             "model_name": pl.Utf8,
             "model_id": pl.Utf8,
             "epoch": pl.Int64,
@@ -306,7 +300,7 @@ class Unit(nn.Module, ABC):
         per_group: bool
             Whether to save per-group logs
         append: bool
-            Whether to append the results to self.logs_df
+            Whether to append the results to self.logs
         kwargs: dict
             Additional per-batch values to record
         """
@@ -350,8 +344,8 @@ class Unit(nn.Module, ABC):
             add_record("Total", "learning_rate", self.optimizer.param_groups[0]["lr"])
 
         if records and append:
-            self.logs_df = pl.concat(
-                (self.logs_df, pl.DataFrame(records, schema=self.logs_df.schema)),
+            self.logs = pl.concat(
+                (self.logs, pl.DataFrame(records, schema=self.logs.schema)),
                 how="vertical",
             )
         return records
@@ -557,22 +551,19 @@ class Unit(nn.Module, ABC):
 
         return self._summarise_epoch(batch_losses, epoch_data, per_task=per_task)
 
-    def fit(self, train_dataloader: Iterable[dict], train_eval_dataloader: Iterable[dict], n_epochs: int = 64,
-            early_stop: int | None = 8, save_freq: int | None = 8, save_dir: Path | str | None = None,
-            full_metrics: bool = False, per_task: bool = False, per_group: bool = False):
+    def fit(self, train_dataloader: Iterable[dict], n_epochs: int = 64, patience: int | None = 8,
+            save_freq: int | None = 8, save_dir: Path | str | None = None, full_metrics: bool = False,
+            per_task: bool = False, per_group: bool = False, eval_train: bool = False):
         """
         Train the model using training loss for early stopping.
-        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
         train_dataloader: Iterable[dict]
             Training dataloader yielding batches in form of Dict[str, Tensor-like]
-        train_eval_dataloader: Iterable[dict]
-            Separate dataloader for post-training-epoch evaluation.
         n_epochs: int
             Number of training epochs
-        early_stop: int
+        patience: int
             If not None, number of epochs to train w/o improvement
         save_freq: int
             If not None, how often to save model checkpoints
@@ -584,6 +575,8 @@ class Unit(nn.Module, ABC):
             Whether to calculate per-task metrics
         per_group: bool
             Whether to calculate per-group metrics
+        eval_train: bool
+            Whether to perform
         """
         if self.loss_fn is None or self.optimizer is None:
             raise ValueError("Set the loss function and optimizer before fitting the model.")
@@ -591,8 +584,8 @@ class Unit(nn.Module, ABC):
         if n_epochs <= 0:
             raise ValueError("n_epochs must be greater than 0.")
 
-        if early_stop is not None and early_stop <= 0:
-            raise ValueError("early_stop must be greater than 0.")
+        if patience is not None and patience <= 0:
+            raise ValueError("patience must be greater than 0.")
 
         if save_freq is not None and save_freq <= 0:
             raise ValueError("save_freq must be greater than 0.")
@@ -616,7 +609,7 @@ class Unit(nn.Module, ABC):
 
             best_checkpoint_path = self.best_checkpoint_path
 
-        if early_stop is not None and save_dir is None:
+        if patience is not None and save_dir is None:
             raise ValueError("< save_dir > must be provided when early stopping is enabled")
 
         self.log(f"Starting training for up to {n_epochs} epoch(s).", level=1)
@@ -626,16 +619,13 @@ class Unit(nn.Module, ABC):
 
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
-        patience = deepcopy(early_stop) if early_stop is not None else None
+        current_patience = deepcopy(patience) if patience is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training epoch {epoch_number}/{end_epoch - 1}.", level=1)
 
             train_loss, train_metrics, train_grad_norms = self.fit_epoch(
                 dataloader=train_dataloader, full_metrics=full_metrics, per_task=per_task
-            )
-            train_eval_loss, train_eval_metrics = self.eval_epoch(
-                dataloader=train_eval_dataloader, full_metrics=full_metrics, per_task=per_task
             )
 
             _ = self._record_epoch_metrics(
@@ -647,29 +637,40 @@ class Unit(nn.Module, ABC):
                 per_group=per_group,
                 kwargs={"gradient_norms": train_grad_norms}
             )
-            _ = self._record_epoch_metrics(
-                epoch_number=epoch_number,
-                phase="training",
-                loss=train_eval_loss,
-                metrics=train_eval_metrics,
-                per_task=per_task,
-                per_group=per_group,
-            )
 
-            self._step_scheduler(train_eval_loss["Total"])
+            if eval_train:
+                train_eval_loss, train_eval_metrics = self.eval_epoch(
+                    dataloader=train_dataloader, full_metrics=full_metrics, per_task=per_task
+                )
 
-            current_loss = train_eval_loss["Total"]
+                _ = self._record_epoch_metrics(
+                    epoch_number=epoch_number,
+                    phase="training",
+                    loss=train_eval_loss,
+                    metrics=train_eval_metrics,
+                    per_task=per_task,
+                    per_group=per_group,
+                )
+
+            if not eval_train:
+                current_loss = train_loss["Total"]
+            else:
+                current_loss = train_eval_loss["Total"]
+
+            self._step_scheduler(current_loss)
 
             self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
-            self.log(f"Epoch {epoch_number} train loss: {current_loss:.5f}", level=1)
+
+            if eval_train:
+                self.log(f"Epoch {epoch_number} train loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
             if current_loss < self.best_fit_loss:
                 self.best_fit_loss = current_loss
                 self.best_epoch = epoch_number
 
-                if early_stop is not None:
-                    patience = deepcopy(early_stop)
+                if patience is not None:
+                    current_patience = deepcopy(patience)
 
                 self.log(f"Epoch {epoch_number}: new best training loss: {self.best_fit_loss:.5f}.", level=1)
 
@@ -677,11 +678,11 @@ class Unit(nn.Module, ABC):
                     self.save(best_checkpoint_path)
                     self.log(f"Saved best full checkpoint to {best_checkpoint_path}.", level=1)
 
-            elif early_stop is not None:
-                patience -= 1
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {patience}.", level=1)
+            elif patience is not None:
+                current_patience -= 1
+                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
 
-                if patience == 0:
+                if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with loss {self.best_fit_loss:.5f}.", level=1)
 
                     if latest_checkpoint_path is not None:
@@ -709,29 +710,26 @@ class Unit(nn.Module, ABC):
 
         if save_dir is not None:
             log_path = save_dir / f"{self.model_name}_metrics.parquet"
-            write_pl(self.logs_df, log_path)
+            write_pl(self.logs, log_path)
 
         self.log("Training completed.", level=1)
 
-    def fit_eval(self, train_dataloader: Iterable[dict], train_eval_dataloader: Iterable[dict],
-                 eval_dataloader: Iterable[dict], n_epochs: int = 64, early_stop: int | None = 8,
-                 save_freq: int | None = 8, save_dir: Path | str | None = None, train_full_metrics: bool = False,
-                 eval_full_metrics: bool = True, per_task: bool = False, per_group: bool = False):
+    def fit_eval(self, train_dataloader: Iterable[dict], eval_dataloader: Iterable[dict], n_epochs: int = 64,
+                 patience: int | None = 8, save_freq: int | None = 8, save_dir: Path | str | None = None,
+                 train_full_metrics: bool = False, eval_full_metrics: bool = True, per_task: bool = False,
+                 per_group: bool = False, eval_train: bool = False):
         """
         Train and evaluate the model, using evaluation loss for early stopping.
-        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
         train_dataloader: Iterable[dict]
             Training dataloader yielding batches in form of Dict[str, Tensor-like]
-        train_eval_dataloader: Iterable[dict]
-            Separate dataloader for post-training-epoch evaluation.
         eval_dataloader: Iterable[dict]
             Evaluation dataloader yielding batches in form of Dict[str, Tensor-like]
         n_epochs: int
             Number of training epochs
-        early_stop: int
+        patience: int
             If not None, number of epochs to train w/o improvement
         save_freq: int
             If not None, how often to save model checkpoints
@@ -745,6 +743,8 @@ class Unit(nn.Module, ABC):
             Whether to calculate per-task metrics
         per_group: bool
             Whether to calculate per-group metrics
+        eval_train: bool
+            Whether to re-evaluate train loss in eval() mode after an epoch finishes
         """
         if self.loss_fn is None or self.optimizer is None:
             raise ValueError("Set the loss function and optimizer before fitting the model.")
@@ -752,13 +752,13 @@ class Unit(nn.Module, ABC):
         if n_epochs <= 0:
             raise ValueError("n_epochs must be greater than 0.")
 
-        if early_stop is not None and early_stop <= 0:
-            raise ValueError("early_stop must be greater than 0.")
+        if patience is not None and patience <= 0:
+            raise ValueError("patience must be greater than 0.")
 
         if save_freq is not None and save_freq <= 0:
             raise ValueError("save_freq must be greater than 0.")
 
-        if early_stop is not None and save_dir is None:
+        if patience is not None and save_dir is None:
             raise ValueError("< save_dir > must be provided when early stopping is enabled")
 
         best_checkpoint_path: Path | None = None
@@ -787,7 +787,7 @@ class Unit(nn.Module, ABC):
 
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
-        patience = deepcopy(early_stop) if early_stop is not None else None
+        current_patience = deepcopy(patience) if patience is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch}.", level=1)
@@ -795,17 +795,6 @@ class Unit(nn.Module, ABC):
             train_loss, train_metrics, train_grad_norms = self.fit_epoch(
                 train_dataloader, full_metrics=train_full_metrics, per_task=per_task
             )
-
-            train_eval_loss, train_eval_metrics = self.eval_epoch(
-                dataloader=train_eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
-            )
-
-            eval_loss, eval_metrics = self.eval_epoch(
-                eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
-            )
-
-            self._step_scheduler(eval_loss["Total"])
-
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="optimization",
@@ -815,15 +804,23 @@ class Unit(nn.Module, ABC):
                 per_group=per_group,
                 kwargs={"gradient_norms": train_grad_norms}
             )
-            _ = self._record_epoch_metrics(
-                epoch_number=epoch_number,
-                phase="training",
-                loss=train_eval_loss,
-                metrics=train_eval_metrics,
-                per_task=per_task,
-                per_group=per_group,
-            )
 
+            if eval_train:
+                train_eval_loss, train_eval_metrics = self.eval_epoch(
+                    dataloader=train_dataloader, full_metrics=eval_full_metrics, per_task=per_task
+                )
+                _ = self._record_epoch_metrics(
+                    epoch_number=epoch_number,
+                    phase="training",
+                    loss=train_eval_loss,
+                    metrics=train_eval_metrics,
+                    per_task=per_task,
+                    per_group=per_group,
+                )
+
+            eval_loss, eval_metrics = self.eval_epoch(
+                eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
+            )
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="validation",
@@ -832,10 +829,13 @@ class Unit(nn.Module, ABC):
                 per_task=per_task,
                 per_group=per_group,
             )
+
             current_loss = eval_loss["Total"]
+            self._step_scheduler(current_loss)
 
             self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
-            self.log(f"Epoch {epoch_number} train loss: {train_eval_loss['Total']:.5f}", level=1)
+            if eval_train:
+                self.log(f"Epoch {epoch_number} train loss: {train_eval_loss['Total']:.5f}", level=1)
             self.log(f"Epoch {epoch_number} evaluation loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
@@ -843,8 +843,8 @@ class Unit(nn.Module, ABC):
                 self.best_val_loss = current_loss
                 self.best_epoch = epoch_number
 
-                if early_stop is not None:
-                    patience = deepcopy(early_stop)
+                if patience is not None:
+                    current_patience = deepcopy(patience)
 
                 self.log(f"Epoch {epoch_number}: new best evaluation loss: {self.best_val_loss:.5f}.", level=1)
 
@@ -852,12 +852,12 @@ class Unit(nn.Module, ABC):
                     self.save(best_checkpoint_path)
                     self.log(f"Saved best full checkpoint to {best_checkpoint_path}.", level=1)
 
-            elif early_stop is not None:
-                patience -= 1
+            elif patience is not None:
+                current_patience -= 1
 
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {patience}.", level=1)
+                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
 
-                if patience == 0:
+                if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with loss {self.best_val_loss:.5f}.", level=1)
 
                     if latest_checkpoint_path is not None:
@@ -884,14 +884,13 @@ class Unit(nn.Module, ABC):
 
         if save_dir is not None:
             logs_path = save_dir / f"{self.model_name}_metrics.parquet"
-            write_pl(self.logs_df, logs_path)
+            write_pl(self.logs, logs_path)
         self.log("Training and evaluation completed.", level=1)
 
     def evaluate(self, dataloader: Iterable[dict], full_metrics: bool = False, per_task: bool = False,
                  per_group: bool = False):
         """
         Evaluate the model on new data.
-
 
         Parameters
         ----------  
@@ -922,7 +921,7 @@ class Unit(nn.Module, ABC):
             append=False
         )
 
-        record_df = pl.DataFrame(records, schema=self.logs_df.schema)
+        record_df = pl.DataFrame(records, schema=self.logs.schema)
         return record_df
 
     def predict(self, dataloader: Iterable[dict]) -> npt.NDArray:
@@ -1311,7 +1310,7 @@ class Unit(nn.Module, ABC):
             "best_checkpoint_path": (
                 str(self.best_checkpoint_path) if self.best_checkpoint_path is not None else None
             ),
-            "logs_df": self.logs_df,
+            "logs": self.logs,
             "numpy_rng_state": np.random.get_state(),
             "torch_rng_state": torch.get_rng_state(),
             "cuda_rng_state_all": (
@@ -1356,7 +1355,7 @@ class Unit(nn.Module, ABC):
         self.best_fit_loss = checkpoint.get("best_fit_loss")
         self.best_val_loss = checkpoint.get("best_val_loss")
 
-        default_logs_df = pl.DataFrame(schema={
+        default_logs = pl.DataFrame(schema={
             "model_name": pl.Utf8,
             "model_id": pl.Utf8,
             "epoch": pl.Int64,
@@ -1366,7 +1365,7 @@ class Unit(nn.Module, ABC):
             "value": pl.Float64,
         })
 
-        self.logs_df = checkpoint.get("logs_df", default_logs_df)
+        self.logs = checkpoint.get("logs", default_logs)
 
         best_checkpoint_path = checkpoint.get("best_checkpoint_path")
         self.best_checkpoint_path = (
@@ -1780,7 +1779,7 @@ class UncertainRegressionUnit(RegressionUnit):
         self.train()
 
         batch_losses: List[Dict[str, Any]] = []
-        epoch_data = defaultdict(list)
+        epoch_data = defaultdict(list) if full_metrics else None
         gradient_norms = []
         uncertainties = []
 
@@ -2145,22 +2144,19 @@ class UncertainRegressionUnit(RegressionUnit):
 
         return batch_loss
 
-    def fit(self, train_dataloader: Iterable[dict], train_eval_dataloader: Iterable[dict], n_epochs: int = 64,
-            early_stop: int | None = 8, save_freq: int | None = 8, save_dir: Path | str | None = None,
-            full_metrics: bool = False, per_task: bool = False, per_group: bool = False):
+    def fit(self, train_dataloader: Iterable[dict], n_epochs: int = 64, patience: int | None = 8,
+            save_freq: int | None = 8, save_dir: Path | str | None = None, full_metrics: bool = False,
+            per_task: bool = False, per_group: bool = False, eval_train: bool = False):
         """
         Train the model using training loss for early stopping.
-        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
         train_dataloader: Iterable[dict]
             Training dataloader yielding batches in form of Dict[str, Tensor-like]
-        train_eval_dataloader: Iterable[dict]
-            Separate dataloader for post-training-epoch evaluation.
         n_epochs: int
             Number of training epochs
-        early_stop: int
+        patience: int
             If not None, number of epochs to train w/o improvement
         save_freq: int
             If not None, how often to save model checkpoints
@@ -2172,6 +2168,8 @@ class UncertainRegressionUnit(RegressionUnit):
             Whether to calculate per-task metrics
         per_group: bool
             Whether to calculate per-group metrics
+        eval_train: bool
+            Whether to re-evaluate train loss in eval() mode after an epoch finishes
         """
         if self.loss_fn is None or self.optimizer is None:
             raise ValueError("Set the loss function and optimizer before fitting the model.")
@@ -2179,8 +2177,8 @@ class UncertainRegressionUnit(RegressionUnit):
         if n_epochs <= 0:
             raise ValueError("n_epochs must be greater than 0.")
 
-        if early_stop is not None and early_stop <= 0:
-            raise ValueError("early_stop must be greater than 0.")
+        if patience is not None and patience <= 0:
+            raise ValueError("patience must be greater than 0.")
 
         if save_freq is not None and save_freq <= 0:
             raise ValueError("save_freq must be greater than 0.")
@@ -2204,7 +2202,7 @@ class UncertainRegressionUnit(RegressionUnit):
 
             best_checkpoint_path = self.best_checkpoint_path
 
-        if early_stop is not None and save_dir is None:
+        if patience is not None and save_dir is None:
             raise ValueError("< save_dir > must be provided when early stopping is enabled")
 
         self.log(f"Starting training for up to {n_epochs} epoch(s).", level=1)
@@ -2214,7 +2212,7 @@ class UncertainRegressionUnit(RegressionUnit):
 
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
-        patience = deepcopy(early_stop) if early_stop is not None else None
+        current_patience = deepcopy(patience) if patience is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training epoch {epoch_number}/{end_epoch}.", level=1)
@@ -2222,10 +2220,6 @@ class UncertainRegressionUnit(RegressionUnit):
             train_loss, train_metrics, train_grad_norms, train_scales = self.fit_epoch(
                 dataloader=train_dataloader, full_metrics=full_metrics, per_task=per_task
             )
-            train_eval_loss, train_eval_metrics, train_eval_scales = self.eval_epoch(
-                dataloader=train_eval_dataloader, full_metrics=full_metrics, per_task=per_task
-            )
-
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="optimization",
@@ -2238,30 +2232,39 @@ class UncertainRegressionUnit(RegressionUnit):
                     "scales": train_scales
                 }
             )
-            _ = self._record_epoch_metrics(
-                epoch_number=epoch_number,
-                phase="training",
-                loss=train_eval_loss,
-                metrics=train_eval_metrics,
-                per_task=per_task,
-                per_group=per_group,
-                kwargs={"scales": train_eval_scales}
-            )
 
-            self._step_scheduler(train_eval_loss["Total"])
+            if eval_train:
+                train_eval_loss, train_eval_metrics, train_eval_scales = self.eval_epoch(
+                    dataloader=train_dataloader, full_metrics=full_metrics, per_task=per_task
+                )
 
-            current_loss = train_eval_loss["Total"]
+                _ = self._record_epoch_metrics(
+                    epoch_number=epoch_number,
+                    phase="training",
+                    loss=train_eval_loss,
+                    metrics=train_eval_metrics,
+                    per_task=per_task,
+                    per_group=per_group,
+                    kwargs={"scales": train_eval_scales}
+                )
+
+            if not eval_train:
+                current_loss = train_loss["Total"]
+            else:
+                current_loss = train_eval_loss["Total"]
+            self._step_scheduler(current_loss)
 
             self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
-            self.log(f"Epoch {epoch_number} train loss: {current_loss:.5f}", level=1)
+            if eval_train:
+                self.log(f"Epoch {epoch_number} train loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
             if current_loss < self.best_fit_loss:
                 self.best_fit_loss = current_loss
                 self.best_epoch = epoch_number
 
-                if early_stop is not None:
-                    patience = deepcopy(early_stop)
+                if patience is not None:
+                    current_patience = deepcopy(patience)
 
                 self.log(f"Epoch {epoch_number}: new best training loss: {self.best_fit_loss:.5f}.", level=1)
 
@@ -2269,11 +2272,11 @@ class UncertainRegressionUnit(RegressionUnit):
                     self.save(best_checkpoint_path)
                     self.log(f"Saved best full checkpoint to {best_checkpoint_path}.", level=1)
 
-            elif early_stop is not None:
-                patience -= 1
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {patience}.", level=1)
+            elif patience is not None:
+                current_patience -= 1
+                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
 
-                if patience == 0:
+                if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with minimum loss {self.best_fit_loss:.5f}.", level=1)
 
                     if latest_checkpoint_path is not None:
@@ -2301,29 +2304,26 @@ class UncertainRegressionUnit(RegressionUnit):
 
         if save_dir is not None:
             log_path = save_dir / f"{self.model_name}_metrics.parquet"
-            write_pl(self.logs_df, log_path)
+            write_pl(self.logs, log_path)
 
         self.log("Training completed.", level=1)
 
-    def fit_eval(self, train_dataloader: Iterable[dict], train_eval_dataloader: Iterable[dict],
-                 eval_dataloader: Iterable[dict], n_epochs: int = 64, early_stop: int | None = 8,
-                 save_freq: int | None = 8, save_dir: Path | str | None = None, train_full_metrics: bool = False,
-                 eval_full_metrics: bool = True, per_task: bool = False, per_group: bool = False):
+    def fit_eval(self, train_dataloader: Iterable[dict], eval_dataloader: Iterable[dict], n_epochs: int = 64,
+                 patience: int | None = 8, save_freq: int | None = 8, save_dir: Path | str | None = None,
+                 train_full_metrics: bool = False, eval_full_metrics: bool = True, per_task: bool = False,
+                 per_group: bool = False, eval_train: bool = False):
         """
         Train and evaluate the model, using evaluation loss for early stopping.
-        TODO: Remove the train_eval_dataloader after finishing the IonFlow project
 
         Parameters
         ----------
         train_dataloader: Iterable[dict]
             Training dataloader yielding batches in form of Dict[str, Tensor-like]
-        train_eval_dataloader: Iterable[dict]
-            Separate dataloader for post-training-epoch evaluation.
         eval_dataloader: Iterable[dict]
             Evaluation dataloader yielding batches in form of Dict[str, Tensor-like]
         n_epochs: int
             Number of training epochs
-        early_stop: int
+        patience: int
             If not None, number of epochs to train w/o improvement
         save_freq: int
             If not None, how often to save model checkpoints
@@ -2337,6 +2337,8 @@ class UncertainRegressionUnit(RegressionUnit):
             Whether to calculate per-task metrics
         per_group: bool
             Whether to calculate per-group metrics
+        eval_train: bool
+            Whether to re-evaluate train loss in eval() mode after an epoch finishes
         """
         if self.loss_fn is None or self.optimizer is None:
             raise ValueError("Set the loss function and optimizer before fitting the model.")
@@ -2344,13 +2346,13 @@ class UncertainRegressionUnit(RegressionUnit):
         if n_epochs <= 0:
             raise ValueError("n_epochs must be greater than 0.")
 
-        if early_stop is not None and early_stop <= 0:
-            raise ValueError("early_stop must be greater than 0.")
+        if patience is not None and patience <= 0:
+            raise ValueError("patience must be greater than 0.")
 
         if save_freq is not None and save_freq <= 0:
             raise ValueError("save_freq must be greater than 0.")
 
-        if early_stop is not None and save_dir is None:
+        if patience is not None and save_dir is None:
             raise ValueError("< save_dir > must be provided when early stopping is enabled")
 
         best_checkpoint_path: Path | None = None
@@ -2379,7 +2381,7 @@ class UncertainRegressionUnit(RegressionUnit):
 
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
-        patience = deepcopy(early_stop) if early_stop is not None else None
+        current_patience = deepcopy(patience) if patience is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch}.", level=1)
@@ -2387,17 +2389,6 @@ class UncertainRegressionUnit(RegressionUnit):
             train_loss, train_metrics, train_grad_norms, train_scales = self.fit_epoch(
                 train_dataloader, full_metrics=train_full_metrics, per_task=per_task
             )
-
-            train_eval_loss, train_eval_metrics, train_eval_scales = self.eval_epoch(
-                dataloader=train_eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
-            )
-
-            eval_loss, eval_metrics, eval_scales = self.eval_epoch(
-                eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
-            )
-
-            self._step_scheduler(eval_loss["Total"])
-
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="optimization",
@@ -2410,18 +2401,26 @@ class UncertainRegressionUnit(RegressionUnit):
                     "scales": train_scales
                 }
             )
-            _ = self._record_epoch_metrics(
-                epoch_number=epoch_number,
-                phase="training",
-                loss=train_eval_loss,
-                metrics=train_eval_metrics,
-                per_task=per_task,
-                per_group=per_group,
-                kwargs={
-                    "scales": train_eval_scales
-                }
-            )
 
+            if eval_train:
+                train_eval_loss, train_eval_metrics, train_eval_scales = self.eval_epoch(
+                    dataloader=train_dataloader, full_metrics=eval_full_metrics, per_task=per_task
+                )
+                _ = self._record_epoch_metrics(
+                    epoch_number=epoch_number,
+                    phase="training",
+                    loss=train_eval_loss,
+                    metrics=train_eval_metrics,
+                    per_task=per_task,
+                    per_group=per_group,
+                    kwargs={
+                        "scales": train_eval_scales
+                    }
+                )
+
+            eval_loss, eval_metrics, eval_scales = self.eval_epoch(
+                eval_dataloader, full_metrics=eval_full_metrics, per_task=per_task
+            )
             _ = self._record_epoch_metrics(
                 epoch_number=epoch_number,
                 phase="validation",
@@ -2433,10 +2432,13 @@ class UncertainRegressionUnit(RegressionUnit):
                     "scales": eval_scales
                 }
             )
+
             current_loss = eval_loss["Total"]
+            self._step_scheduler(current_loss)
 
             self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
-            self.log(f"Epoch {epoch_number} train loss: {train_eval_loss['Total']:.5f}", level=1)
+            if eval_train:
+                self.log(f"Epoch {epoch_number} train loss: {train_eval_loss['Total']:.5f}", level=1)
             self.log(f"Epoch {epoch_number} evaluation loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
@@ -2444,8 +2446,8 @@ class UncertainRegressionUnit(RegressionUnit):
                 self.best_val_loss = current_loss
                 self.best_epoch = epoch_number
 
-                if early_stop is not None:
-                    patience = deepcopy(early_stop)
+                if patience is not None:
+                    current_patience = deepcopy(patience)
 
                 self.log(f"Epoch {epoch_number}: new best evaluation loss: {self.best_val_loss:.5f}.", level=1)
 
@@ -2453,12 +2455,12 @@ class UncertainRegressionUnit(RegressionUnit):
                     self.save(best_checkpoint_path)
                     self.log(f"Saved best full checkpoint to {best_checkpoint_path}.", level=1)
 
-            elif early_stop is not None:
-                patience -= 1
+            elif patience is not None:
+                current_patience -= 1
 
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {patience}.", level=1)
+                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
 
-                if patience == 0:
+                if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with loss {self.best_val_loss:.5f}.", level=1)
 
                     if latest_checkpoint_path is not None:
@@ -2485,7 +2487,7 @@ class UncertainRegressionUnit(RegressionUnit):
 
         if save_dir is not None:
             logs_path = save_dir / f"{self.model_name}_metrics.parquet"
-            write_pl(self.logs_df, logs_path)
+            write_pl(self.logs, logs_path)
         self.log("Training and evaluation completed.", level=1)
 
     def set_loss_function(self, loss_fn: Callable, loss_params: dict | None = None) -> None:
@@ -2516,3 +2518,28 @@ class UncertainRegressionUnit(RegressionUnit):
             raise ValueError("UncertainRegressionUnit requires a loss function with a `y_scale` parameter.")
 
         self.censored_loss = "y_rel" in forward_parameters
+
+    def evaluate(self, dataloader: Iterable[dict], full_metrics: bool = False, per_task: bool = False,
+                 per_group: bool = False):
+        """
+        Evaluate the model on new data.
+        """
+        if self.loss_fn is None or self.optimizer is None:
+            raise ValueError("Set the loss function and optimizer before evaluating with the model.")
+
+        eval_loss, eval_metrics, eval_scales = self.eval_epoch(
+            dataloader, full_metrics=full_metrics, per_task=per_task
+        )
+
+        records = self._record_epoch_metrics(
+            epoch_number=self.epoch,
+            phase="evaluation",
+            loss=eval_loss,
+            metrics=eval_metrics,
+            per_task=per_task,
+            per_group=per_group,
+            append=False,
+            kwargs={"scales": eval_scales}
+        )
+
+        return pl.DataFrame(records, schema=self.logs.schema)
