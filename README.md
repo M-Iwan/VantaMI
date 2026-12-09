@@ -21,7 +21,7 @@ For an installation including (the most important) optional dependencies:
 
 ### Versioning
 
-Current version: 0.6.2.dev9
+Current version: 0.6.2.dev10
 
 Versioning follows standard conventions where practical. Minor releases usually reflect larger updates to a particular
 module or group of related features.

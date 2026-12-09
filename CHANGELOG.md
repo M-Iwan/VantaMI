@@ -11,6 +11,7 @@
 - added automated per-batch task loss balancing
 - added `get_*_ids` to `KFoldManager` and `TTManager`
 - added new LMDB-backed storage which allows for arbitrary fold access
+- added additional (small) MLPs before modalities fusion in `_AssayFusion`
 - added new bugs (fruit flies this time)
 
 [Changed]
@@ -18,6 +19,7 @@
 - changed the behavior of embedding casting in `vantami.data.distance`. Now all type checks and (potential)
   conversion to ExplicitBitVector are performed in parallel using the same `n_jobs` and `batch_size` args
 - changed `.logs` attribute of all deep learning models in favor of dataframe-based logs storage
+- changed the contact point for `.forward()` method of all DL Unit from `torch.Tensor` to `dict[str, Tensor]`
 
 [Fixed]
 
