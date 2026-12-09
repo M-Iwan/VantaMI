@@ -1,3 +1,5 @@
+import numpy as np
+
 import torch
 from torch import nn, Tensor
 
@@ -107,7 +109,7 @@ class CensoredGaussianNLLLoss(nn.Module):
     EXACT = 0
     LOWER = 1
 
-    def __init__(self):
+    def __init__(self, reduction: str = "none", eps: float = 1e-6):
         """
         Initialize the CensoredGaussianNLLLoss.
         """
@@ -141,6 +143,8 @@ class CensoredGaussianNLLLoss(nn.Module):
         torch.Tensor
             Element-wise loss values with the same shape as `y_mean`.
         """
+        y_scale = y_scale.clamp_min(self.eps)
+
         z_score = (y_true - y_mean) / y_scale
 
         exact_loss = 0.5 * z_score.square() + torch.log(y_scale) + 0.5 * np.log(2.0 * np.pi)
