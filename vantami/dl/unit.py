@@ -37,7 +37,7 @@ class Unit(nn.Module, ABC):
 
     def __init__(self, device: str = "cpu", num_task: int = 1, model_name: str = "Unit", autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float | None = None, verbose: int = 1,
-                 seed: int | None = 42, balance_tasks: bool = False) -> None:
+                 seed: int | None = 42, balance_tasks: bool = False):
         """
         Initialize the Unit.
 
@@ -114,7 +114,7 @@ class Unit(nn.Module, ABC):
             print(f"{log_time}: {msg}")
 
     @abstractmethod
-    def forward(self, batch_data: dict) -> Tensor:
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         """
         Generate predictions for one batch.
 
@@ -125,8 +125,7 @@ class Unit(nn.Module, ABC):
 
         Returns
         -------
-        torch.Tensor
-            Model predictions with shape `(batch_size, num_task)`.
+        dict[str, torch.Tensor]
         """
 
     @staticmethod
@@ -430,7 +429,7 @@ class Unit(nn.Module, ABC):
             batch_data = self._batch_to_device(batch_data)
 
             with self._autocast_context():
-                y_pred = self(batch_data)
+                y_pred = self(batch_data)["y_pred"]
 
             y_true = batch_data["y_true"]
             y_wgts = batch_data["y_wgts"]
@@ -510,7 +509,7 @@ class Unit(nn.Module, ABC):
                 batch_data = self._batch_to_device(batch_data)
 
                 with self._autocast_context():
-                    y_pred = self(batch_data)
+                    y_pred = self(batch_data)["y_pred"]
 
                 y_true = batch_data["y_true"]
                 y_wgts = batch_data["y_wgts"]
@@ -790,7 +789,7 @@ class Unit(nn.Module, ABC):
         current_patience = deepcopy(patience) if patience is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
-            self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch}.", level=1)
+            self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch - 1}.", level=1)
 
             train_loss, train_metrics, train_grad_norms = self.fit_epoch(
                 train_dataloader, full_metrics=train_full_metrics, per_task=per_task
@@ -935,7 +934,7 @@ class Unit(nn.Module, ABC):
             for batch_data in dataloader:
                 batch_data = self._batch_to_device(batch_data)
                 with self._autocast_context():
-                    y_pred = self(batch_data)
+                    y_pred = self(batch_data)["y_pred"]
                 predictions.append(y_pred.to(dtype=torch.float32))
 
         if not predictions:
@@ -977,37 +976,32 @@ class Unit(nn.Module, ABC):
 
         if y_pred.ndim != 2 or y_pred.shape[1] != self.num_task:
             raise ValueError(
-                f"Expected y_pred with shape (batch_size, {self.num_task}), received {tuple(y_pred.shape)}."
+                f"Expected y_pred with shape (batch_size, {self.num_task}), received {y_pred.shape}."
             )
 
         if y_true.ndim != 2 or y_true.shape[1] != self.num_task:
             raise ValueError(
-                f"Expected y_true with shape (batch_size, {self.num_task}), received {tuple(y_true.shape)}."
+                f"Expected y_true with shape (batch_size, {self.num_task}), received {y_true.shape}."
             )
 
         if y_wgts.ndim != 2 or y_wgts.shape[1] != self.num_task:
             raise ValueError(
-                f"Expected y_wgts with shape (batch_size, {self.num_task}), received {tuple(y_wgts.shape)}."
+                f"Expected y_wgts with shape (batch_size, {self.num_task}), received {y_wgts.shape}."
             )
 
         if y_rel.ndim != 2 or y_rel.shape[1] != self.num_task:
             raise ValueError(
-                f"Expected y_rel with shape (batch_size, {self.num_task}), received {tuple(y_rel.shape)}."
+                f"Expected y_rel with shape (batch_size, {self.num_task}), received {y_rel.shape}."
             )
 
         if y_pred.shape[0] != y_true.shape[0] or y_pred.shape[0] != y_wgts.shape[0]:
             raise ValueError(
-                "Batch-size mismatch: "
-                f"y_pred={tuple(y_pred.shape)}, "
-                f"y_true={tuple(y_true.shape)}, "
-                f"y_wgts={tuple(y_wgts.shape)}."
+                f"Batch-size mismatch: y_pred={y_pred.shape}, y_true={y_true.shape}, y_wgts={y_wgts.shape}."
             )
 
         if y_rel.shape[0] != y_true.shape[0]:
             raise ValueError(
-                "Batch-size mismatch: "
-                f"y_rel={tuple(y_rel.shape)}, "
-                f"y_true={tuple(y_true.shape)}."
+                f"Batch-size mismatch: y_rel={y_rel.shape}, y_true={y_true.shape}."
             )
 
         if y_rel.dtype != torch.long:
@@ -1211,56 +1205,99 @@ class Unit(nn.Module, ABC):
             for key, values in epoch_data.items()
         }
 
-    def set_loss_function(self, loss_fn: Callable, loss_params: dict | None = None) -> None:
+    def set_loss_function(self, loss_fn: nn.Module) -> None:
         """
-        Instantiate an element-wise loss function.
+        Register and validate an element-wise loss function.
 
-        The loss function must use `reduction="none"`. Censored losses must accept `y_rel` as positional argument.
+        The loss function must expose `reduction == "none"`. Censored losses
+        must accept a `y_rel` argument in their `forward` method.
 
         Parameters
         ----------
-        loss_fn: callable
-            Loss-function class or callable used to instantiate the loss module.
-        loss_params: dict, optional
-            Additional loss-function keyword parameters.
+        loss_fn: torch.nn.Module
+            Instantiated loss module returning one loss value per prediction.
         """
+        if not isinstance(loss_fn, nn.Module):
+            raise TypeError("< loss_fn > must be an instantiated torch.nn.Module.")
+
+        if getattr(loss_fn, "reduction", None) != "none":
+            raise ValueError("< loss_fn > must use reduction='none'.")
+
         if not callable(loss_fn):
-            raise ValueError("Loss function must be callable.")
+            raise ValueError("< loss_fn > must be callable.")
 
-        params = {"reduction": "none", **(loss_params or {})}
-        self.loss_fn = loss_fn(**params)
+        forward_parameters = inspect.signature(loss_fn.forward).parameters
 
-        if getattr(self.loss_fn, "reduction", None) != "none":
-            raise ValueError("Loss function must use reduction='none'.")
-
-        forward_parameters = inspect.signature(self.loss_fn.forward).parameters
+        self.loss_fn = loss_fn
         self.censored_loss = "y_rel" in forward_parameters
 
-    def set_optimizer(self, optimizer_class: Callable = torch.optim.AdamW,
-                      optimizer_params: dict | None = None) -> None:
+    def set_optimizer(self, optimizer: torch.optim.Optimizer) -> None:
         """
-        Instantiate the model optimizer.
-        """
-        if not callable(optimizer_class):
-            raise ValueError("Optimizer must be callable.")
+        Register and validate an optimizer.
 
-        self.optimizer = optimizer_class(self.parameters(), **(optimizer_params or {}))
-
-    def set_scheduler(self, scheduler_class: Any = torch.optim.lr_scheduler.ReduceLROnPlateau,
-                      scheduler_params: Optional[dict] = None) -> None:
+        Parameters
+        ----------
+        optimizer: torch.optim.Optimizer
+            Instantiated optimizer configured for this model.
         """
-        Instantiate a learning-rate scheduler for the configured optimizer. Default is ReduceLROnPlateau.
+        if not isinstance(optimizer, torch.optim.Optimizer):
+            raise TypeError(
+                "< optimizer > must be an instantiated torch.optim.Optimizer."
+            )
+
+        model_parameter_ids = {id(parameter) for parameter in self.parameters()}
+
+        optimizer_parameters = [
+            parameter for parameter_group in optimizer.param_groups
+            for parameter in parameter_group["params"]
+        ]
+
+        if not optimizer_parameters:
+            raise ValueError("< optimizer > has no parameters.")
+
+        foreign_parameters = [
+            parameter for parameter in optimizer_parameters
+            if id(parameter) not in model_parameter_ids
+        ]
+
+        if foreign_parameters:
+            raise ValueError(
+                "< optimizer > contains parameter(s) that do not belong to this model."
+            )
+
+        self.optimizer = optimizer
+
+    def set_scheduler(self, scheduler: Any) -> None:
+        """
+        Register and validate an learning-rate scheduler.
+
+        Parameters
+        ----------
+        scheduler:
+            Instantiated PyTorch learning-rate scheduler.
         """
         if self.optimizer is None:
             raise ValueError("Set the optimizer before configuring a scheduler.")
 
-        if not callable(scheduler_class):
-            raise ValueError("Scheduler must be callable.")
-
-        self.scheduler = scheduler_class(
-            self.optimizer,
-            **(scheduler_params or {}),
+        scheduler_types = (
+            torch.optim.lr_scheduler.LRScheduler,
+            torch.optim.lr_scheduler.ReduceLROnPlateau,
         )
+
+        if not isinstance(scheduler, scheduler_types):
+            raise TypeError(
+                "< scheduler > must be an instantiated PyTorch learning-rate scheduler."
+            )
+
+        if scheduler.optimizer is not self.optimizer:
+            raise ValueError(
+                "< scheduler > must be constructed with this model's configured optimizer."
+            )
+
+        if not callable(getattr(scheduler, "step", None)):
+            raise ValueError("< scheduler > must provide a callable step() method.")
+
+        self.scheduler = scheduler
 
     @staticmethod
     def get_hyperparameters() -> Dict[str, Any]:
@@ -1438,22 +1475,6 @@ class ClassificationUnit(Unit):
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
                          seed=seed, balance_tasks=balance_tasks)
 
-    @abstractmethod
-    def forward(self, batch_data: dict) -> Tensor:
-        """
-        Generate predictions for one batch.
-
-        Parameters
-        ----------
-        batch_data : dict
-            Mapping containing the model inputs.
-
-        Returns
-        -------
-        torch.Tensor
-            Model predictions with shape `(batch_size, num_task)`.
-        """
-
     def _score_slice(self, y_true: npt.NDArray, logits: npt.NDArray, y_wgts: npt.NDArray, y_rel: npt.NDArray):
         y_true, logits, y_wgts = self._mask_metric_data(
             y_true=y_true.ravel(),
@@ -1596,22 +1617,6 @@ class RegressionUnit(Unit):
                          autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
                          seed=seed, balance_tasks=balance_tasks)
 
-    @abstractmethod
-    def forward(self, batch_data: dict) -> Tensor:
-        """
-        Generate predictions for one batch.
-
-        Parameters
-        ----------
-        batch_data : dict
-            Mapping containing the model inputs.
-
-        Returns
-        -------
-        torch.Tensor
-            Model predictions with shape `(batch_size, num_task)`.
-        """
-
     def _score_slice(self, y_true: npt.NDArray, y_pred: npt.NDArray, y_wgts: npt.NDArray, y_rel: npt.NDArray):
         y_true, y_pred, y_wgts = self._mask_metric_data(
             y_true=y_true.ravel(),
@@ -1731,27 +1736,49 @@ class UncertainRegressionUnit(RegressionUnit):
             "Mean Scale": pl.Float64
         })
 
-    def _split_prediction(self, y_pred: Tensor) -> Tuple[Tensor, Tensor]:
+    def _validate_output(self, output: dict[str, Tensor]) -> Tuple[Tensor, Tensor]:
         """
-        Split model outputs into predicted means and standard deviations.
+        Extract and validate predicted means and standard deviations.
 
         Parameters
         ----------
-        y_pred: torch.Tensor
-            Raw model predictions with shape `(batch_size, 2 * num_task)`.
+        output: dict[str, torch.Tensor]
+            Model output containing `y_mean` and `y_scale`.
 
         Returns
         -------
-        tuple
-            Predicted means and strictly positive standard deviations, each with shape `(batch_size, num_task)`.
+        tuple[torch.Tensor, torch.Tensor]
         """
-        if y_pred.ndim != 2 or y_pred.shape[1] != 2 * self.num_task:
-            raise ValueError(
-                f"Expected y_pred with shape (batch_size, {2 * self.num_task}), received {tuple(y_pred.shape)}."
+        if not isinstance(output, dict):
+            raise TypeError("UncertainRegressionUnit forward() must return a dictionary.")
+
+        required_keys = {"y_mean", "y_scale"}
+        missing_keys = required_keys - output.keys()
+
+        if missing_keys:
+            raise KeyError(
+                f"UncertainRegressionUnit model output is missing required key(s): {sorted(missing_keys)}."
             )
 
-        y_mean, y_raw_scale = torch.chunk(y_pred, chunks=2, dim=-1)
-        y_scale = F.softplus(y_raw_scale) + self.min_scale
+        y_mean, y_scale = output["y_mean"], output["y_scale"]
+
+        if not isinstance(y_mean, Tensor):
+            raise TypeError("< y_mean > must be a torch.Tensor.")
+
+        if not isinstance(y_scale, Tensor):
+            raise TypeError("< y_scale > must be a torch.Tensor.")
+
+        expected_shape = (y_mean.shape[0], self.num_task)
+
+        if y_mean.ndim != 2 or y_mean.shape[1] != self.num_task:
+            raise ValueError(
+                f"Expected y_mean with shape (batch_size, {self.num_task}), received {y_mean.shape}."
+            )
+
+        if y_scale.shape != expected_shape:
+            raise ValueError(
+                f"Expected y_scale with shape {expected_shape}, received {y_scale.shape}."
+            )
 
         return y_mean, y_scale
 
@@ -1789,22 +1816,23 @@ class UncertainRegressionUnit(RegressionUnit):
             batch_data = self._batch_to_device(batch_data)
 
             with self._autocast_context():
-                y_pred = self(batch_data)
+                y_out = self(batch_data)
 
-            y_mean, y_scale = self._split_prediction(y_pred)
+            y_mean, y_scale = self._validate_output(y_out)
             y_true = batch_data["y_true"]
             y_wgts = batch_data["y_wgts"]
             y_rel = batch_data["y_rel"]
 
-            self.log(f"Training batch {batch_index}: y_pred shape={y_pred.shape}, y_true shape={y_true.shape},"
-                     f" y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
+            self.log(f"Training batch {batch_index}: y_mean shape={y_mean.shape}, y_scale shape={y_scale.shape},"
+                     f"y_true shape={y_true.shape}, y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
 
-            if y_pred.numel() == 0 or y_true.numel() == 0 or y_wgts.numel() == 0:
+            if y_mean.numel() == 0 or y_true.numel() == 0 or y_wgts.numel() == 0:
                 self.log("Zero-size batch encountered.", level=1)
                 continue
 
             batch_loss = self.loss(
-                y_pred=y_pred.float(),
+                y_mean=y_mean.float(),
+                y_scale=y_scale.float(),
                 y_true=y_true.float(),
                 y_wgts=y_wgts.float(),
                 y_rel=y_rel,
@@ -1874,22 +1902,23 @@ class UncertainRegressionUnit(RegressionUnit):
                 batch_data = self._batch_to_device(batch_data)
 
                 with self._autocast_context():
-                    y_pred = self(batch_data)
+                    y_out = self(batch_data)
 
-                y_mean, y_scale = self._split_prediction(y_pred)
+                y_mean, y_scale = self._validate_output(y_out)
                 y_true = batch_data["y_true"]
                 y_wgts = batch_data["y_wgts"]
                 y_rel = batch_data["y_rel"]
 
-                self.log(f"Evaluation batch {batch_index}: y_pred shape={y_pred.shape}, y_true shape={y_true.shape},"
-                         f"y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
+                self.log(f"Eval batch {batch_index}: y_mean shape={y_mean.shape}, y_scale shape={y_scale.shape},"
+                         f"y_true shape={y_true.shape},y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
 
-                if y_pred.numel() == 0 or y_true.numel() == 0 or y_wgts.numel() == 0:
+                if y_mean.numel() == 0 or y_true.numel() == 0 or y_wgts.numel() == 0:
                     self.log("Zero-size batch encountered.", level=1)
                     continue
 
                 batch_loss = self.loss(
-                    y_pred=y_pred.float(),
+                    y_mean=y_mean.float(),
+                    y_scale=y_scale.float(),
                     y_true=y_true.float(),
                     y_wgts=y_wgts.float(),
                     y_rel=y_rel,
@@ -1944,9 +1973,9 @@ class UncertainRegressionUnit(RegressionUnit):
                 batch_data = self._batch_to_device(batch_data)
 
                 with self._autocast_context():
-                    y_pred = self(batch_data)
+                    y_out = self(batch_data)
 
-                y_mean, y_scale = self._split_prediction(y_pred)
+                y_mean, y_scale = self._validate_output(y_out)
                 means.append(y_mean.to(dtype=torch.float32))
                 scales.append(y_scale.to(dtype=torch.float32))
 
@@ -1958,15 +1987,17 @@ class UncertainRegressionUnit(RegressionUnit):
             torch.cat(scales, dim=0).detach().cpu().numpy(),
         )
 
-    def loss(self, y_pred: Tensor, y_true: Tensor, y_wgts: Tensor, y_rel: Tensor,
+    def loss(self, y_mean: Tensor, y_scale: Tensor, y_true: Tensor, y_wgts: Tensor, y_rel: Tensor,
              group: Iterable[Any] | None = None) -> LossSummary:
         """
         Calculate a masked and weighted censored loss.
 
         Parameters
         ----------
-        y_pred: torch.Tensor
-            Raw model predictions with shape `(batch_size, 2 * num_task)`.
+        y_mean: torch.Tensor
+            Predicted means
+        y_scale: torch.Tensor
+            Predicted standard deviations
         y_true: torch.Tensor
             Target values, where missing observations are represented by NaN.
         y_wgts: torch.Tensor
@@ -1986,36 +2017,39 @@ class UncertainRegressionUnit(RegressionUnit):
         if self.loss_fn is None:
             raise RuntimeError("Set a loss function before calculating loss.")
 
-        y_mean, y_scale = self._split_prediction(y_pred)
+        if y_mean.ndim != 2 or y_mean.shape[1] != self.num_task:
+            raise ValueError(
+                f"Expected y_mean with shape (batch_size, {self.num_task}), received {y_mean.shape}."
+            )
+
+        if y_scale.shape != y_mean.shape:
+            raise ValueError(
+                f"Expected y_scale with shape {y_mean.shape}, received {y_scale.shape}."
+            )
 
         if y_true.ndim != 2 or y_true.shape[1] != self.num_task:
             raise ValueError(
-                f"Expected y_true with shape (batch_size, {self.num_task}), received {tuple(y_true.shape)}."
+                f"Expected y_true with shape (batch_size, {self.num_task}), received {y_true.shape}."
             )
 
         if y_wgts.ndim != 2 or y_wgts.shape[1] != self.num_task:
             raise ValueError(
-                f"Expected y_wgts with shape (batch_size, {self.num_task}), received {tuple(y_wgts.shape)}."
+                f"Expected y_wgts with shape (batch_size, {self.num_task}), received {y_wgts.shape}."
             )
 
         if y_rel.ndim != 2 or y_rel.shape[1] != self.num_task:
             raise ValueError(
-                f"Expected y_rel with shape (batch_size, {self.num_task}), received {tuple(y_rel.shape)}."
+                f"Expected y_rel with shape (batch_size, {self.num_task}), received {y_rel.shape}."
             )
 
         if y_mean.shape[0] != y_true.shape[0] or y_mean.shape[0] != y_wgts.shape[0]:
             raise ValueError(
-                "Batch-size mismatch: "
-                f"y_pred={tuple(y_pred.shape)}, "
-                f"y_true={tuple(y_true.shape)}, "
-                f"y_wgts={tuple(y_wgts.shape)}."
+                f"Batch-size mismatch: y_mean={y_pred.shape}, y_true={y_true.shape}, y_wgts={y_wgts.shape}."
             )
 
         if y_rel.shape[0] != y_true.shape[0]:
             raise ValueError(
-                "Batch-size mismatch: "
-                f"y_rel={tuple(y_rel.shape)}, "
-                f"y_true={tuple(y_true.shape)}."
+                f"Batch-size mismatch: y_rel={y_rel.shape}, y_true={y_true.shape}."
             )
 
         if y_rel.dtype != torch.long:
@@ -2215,7 +2249,7 @@ class UncertainRegressionUnit(RegressionUnit):
         current_patience = deepcopy(patience) if patience is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
-            self.log(f"Starting training epoch {epoch_number}/{end_epoch}.", level=1)
+            self.log(f"Starting training epoch {epoch_number}/{end_epoch - 1}.", level=1)
 
             train_loss, train_metrics, train_grad_norms, train_scales = self.fit_epoch(
                 dataloader=train_dataloader, full_metrics=full_metrics, per_task=per_task
@@ -2384,7 +2418,7 @@ class UncertainRegressionUnit(RegressionUnit):
         current_patience = deepcopy(patience) if patience is not None else None
 
         for epoch_number in range(start_epoch, end_epoch):
-            self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch}.", level=1)
+            self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch - 1}.", level=1)
 
             train_loss, train_metrics, train_grad_norms, train_scales = self.fit_epoch(
                 train_dataloader, full_metrics=train_full_metrics, per_task=per_task
@@ -2490,33 +2524,34 @@ class UncertainRegressionUnit(RegressionUnit):
             write_pl(self.logs, logs_path)
         self.log("Training and evaluation completed.", level=1)
 
-    def set_loss_function(self, loss_fn: Callable, loss_params: dict | None = None) -> None:
+    def set_loss_function(self, loss_fn: nn.Module) -> None:
         """
-        Instantiate an element-wise loss function.
+        Register and validate an element-wise loss function.
 
-        The loss function must use `reduction="none"`. Censored losses must accept `y_rel` as positional argument.
+        The loss function must expose `reduction == "none"`.
+        Censored losses must accept `y_rel` in their `forward` method.
+        Uncertainty losses must accept `y_scale` parameter.
 
         Parameters
         ----------
-        loss_fn: callable
-            Loss-function class or callable used to instantiate the loss module.
-        loss_params: dict, optional
-            Additional loss-function keyword parameters.
+        loss_fn: torch.nn.Module
+            Instantiated loss module returning one loss value per prediction.
         """
+        if not isinstance(loss_fn, nn.Module):
+            raise TypeError("< loss_fn > must be an instantiated torch.nn.Module.")
+
+        if getattr(loss_fn, "reduction", None) != "none":
+            raise ValueError("< loss_fn > must use reduction='none'.")
+
         if not callable(loss_fn):
-            raise ValueError("Loss function must be callable.")
+            raise ValueError("< loss_fn > must be callable.")
 
-        params = {"reduction": "none", **(loss_params or {})}
-        self.loss_fn = loss_fn(**params)
-
-        if getattr(self.loss_fn, "reduction", None) != "none":
-            raise ValueError("Loss function must use reduction='none'.")
-
-        forward_parameters = inspect.signature(self.loss_fn.forward).parameters
+        forward_parameters = inspect.signature(loss_fn.forward).parameters
 
         if "y_scale" not in forward_parameters:
             raise ValueError("UncertainRegressionUnit requires a loss function with a `y_scale` parameter.")
 
+        self.loss_fn = loss_fn
         self.censored_loss = "y_rel" in forward_parameters
 
     def evaluate(self, dataloader: Iterable[dict], full_metrics: bool = False, per_task: bool = False,
