@@ -17,7 +17,7 @@ package_data: dict[str, list[str]] = {
 
 setup(
     name="vantami",
-    version="0.6.2.dev10",
+    version="0.6.2.dev11",
     author="Mateusz Iwan",
     author_email="mateusz.iwan@hotmail.com",
     description="A collection of ML/AI tools for chemistry applications.",

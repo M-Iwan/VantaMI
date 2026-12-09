@@ -8,6 +8,7 @@
 - added support for censored predictions to `Unit`
 - added new model type for predicting mean + uncertainty in NLL style
 - added more custom model implementations for the `IonFlow` project
+- added `vantami.dl.mixin` for inheritance classes shared by models
 - added automated per-batch task loss balancing
 - added `get_*_ids` to `KFoldManager` and `TTManager`
 - added new LMDB-backed storage which allows for arbitrary fold access
