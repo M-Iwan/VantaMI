@@ -279,12 +279,12 @@ class LMDBBatch(dict[str, Any]):
 
         remaining_keys = sample_keys.difference(required)
 
-        if "y_rel" in sample_keys:
+        if "y_rel" in remaining_keys:
             result["y_rel"] = torch.stack(
                 [torch.as_tensor(sample["y_rel"], dtype=torch.long) for sample in samples],
                 dim=0
             ).reshape(batch_size, -1)
-            remaining_keys = remaining_keys.difference("y_rel")
+            remaining_keys.remove("y_rel")
 
         for key in remaining_keys:
             values = [sample.get(key) for sample in samples]
