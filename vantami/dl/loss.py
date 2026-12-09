@@ -99,9 +99,8 @@ class CensoredGaussianNLLLoss(nn.Module):
     """
     Element-wise Gaussian negative log likelihood supporting censored targets.
 
-    Exact targets use Gaussian negative log likelihood. Upper-censored targets
-    use the negative log probability below the target boundary. Lower-censored
-    targets use the negative log probability above the target boundary.
+    Exact targets use Gaussian negative log likelihood. Upper-censored targets use the negative log probability below
+    the target boundary. Lower-censored targets use the negative log probability above the target boundary.
     """
 
     UPPER = -1
@@ -113,6 +112,14 @@ class CensoredGaussianNLLLoss(nn.Module):
         Initialize the CensoredGaussianNLLLoss.
         """
         super().__init__()
+        if reduction != "none":
+            raise ValueError("CensoredGaussianNLLLoss requires reduction='none'.Reduction is handled by Unit.loss().")
+
+        if eps <= 0:
+            raise ValueError("< eps > must be greater than zero.")
+
+        self.reduction = reduction
+        self.eps = eps
 
     def forward(self, y_mean: Tensor, y_scale: Tensor, y_true: Tensor, y_rel: Tensor) -> Tensor:
         """

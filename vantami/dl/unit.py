@@ -340,7 +340,7 @@ class Unit(nn.Module, ABC):
                 add_record("Total", f"{key}_max", np.max(values))
                 add_record("Total", f"{key}_min", np.min(values))
 
-        if phase == "training" and self.optimizer is not None:
+        if phase == "optimization" and self.optimizer is not None:
             add_record("Total", "learning_rate", self.optimizer.param_groups[0]["lr"])
 
         if records and append:
