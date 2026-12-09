@@ -5,6 +5,7 @@ from typing import Dict, Tuple, Any, Iterable, List, Mapping
 import torch
 from torch import Tensor, nn
 from torch_geometric.nn import global_mean_pool
+import torch.nn.functional as F
 
 from vantami.dl.unit import RegressionUnit, UncertainRegressionUnit
 from vantami.dl.modules import build_graph_layers, build_linear_layers
@@ -75,7 +76,7 @@ class SingleGNN(RegressionUnit):
         self.prediction_heads = nn.Linear(self.lin_out_size, self.num_task)
         self.to(self.device)
 
-    def forward(self, batch_data: dict):
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         """
         Parameters
         ----------
@@ -86,7 +87,7 @@ class SingleGNN(RegressionUnit):
         x_out: torch.Tensor
             Shape (batch, num_task).
         """
-        graph_batch = batch_data["graph"]
+        graph_batch = copy(batch_data["graph"])
 
         graph_batch.x = self.adaptation_layer(graph_batch.x)
 
@@ -100,9 +101,9 @@ class SingleGNN(RegressionUnit):
         for layer in self.lin_layers:
             x = layer(x)
 
-        x_out = self.prediction_heads(x)
-
-        return x_out
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
 
 
 class DualGNN(RegressionUnit):
@@ -172,7 +173,7 @@ class DualGNN(RegressionUnit):
         self.prediction_heads = nn.Linear(self.lin_out_size, self.num_task)
         self.to(self.device)
 
-    def forward(self, batch_data: dict):
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         """
         Parameters
         ----------
@@ -211,9 +212,9 @@ class DualGNN(RegressionUnit):
         for layer in self.lin_layers:
             x = layer(x)
 
-        x_out = self.prediction_heads(x)
-
-        return x_out
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
 
 
 class AngularGNN(RegressionUnit):
@@ -290,7 +291,7 @@ class AngularGNN(RegressionUnit):
         self.prediction_heads = nn.Linear(self.lin_out_size, self.num_task)
         self.to(self.device)
 
-    def forward(self, batch_data: dict):
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         """
         Parameters
         ----------
@@ -329,18 +330,29 @@ class AngularGNN(RegressionUnit):
         for layer in self.lin_layers:
             x = layer(x)
 
-        x_out = self.prediction_heads(x)
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
 
-        return x_out
 
-
-class _DescriptorAssayGNN:
+class _AssayFusion:
     graph_state_prefixes: tuple[str, ...] = ()
     uncertainty = False
 
+    @staticmethod
+    def _init_projection(layer: nn.Linear) -> None:
+        """
+        Initialize a fusion projection linear layer.
+        """
+        nn.init.xavier_normal_(layer.weight)
+
+        if layer.bias is not None:
+            nn.init.normal_(layer.bias, mean=0.1, std=0.025)
+
     def _init_fusion(self, descriptor_key: str | None, descriptor_input_size: int | None,
                      assay_key: str | None, assay_input_size: int | None, fusion: str, fusion_size: int,
-                     attention_heads: int, attention_dropout: float, lin_params: dict) -> None:
+                     attention_heads: int, attention_dropout: float, lin_params: dict,
+                     modality_hidden_size: int | None = None, modality_lin_params: dict | None = None):
         if fusion not in {"concat", "attention"}:
             raise ValueError("< fusion > must be 'concat' or 'attention'.")
 
@@ -362,6 +374,12 @@ class _DescriptorAssayGNN:
         if fusion_size <= 0:
             raise ValueError("< fusion_size > must be greater than 0.")
 
+        if modality_hidden_size is None:
+            modality_hidden_size = fusion_size
+
+        if modality_hidden_size <= 0:
+            raise ValueError("< modality_hidden_size > must be greater than 0.")
+
         if fusion == "attention" and fusion_size % attention_heads != 0:
             raise ValueError("fusion_size must be divisible by attention_heads.")
 
@@ -373,14 +391,37 @@ class _DescriptorAssayGNN:
 
         self.fusion = fusion
         self.fusion_size = fusion_size
+        self.modality_hidden_size = modality_hidden_size
 
-        self.graph_projection = nn.Linear(self.gnn_out_size, self.fusion_size)
+        self.modality_lin_params = {
+            "batch_norm": True,
+            "activation": "silu",
+            "dropout": 0.1,
+            **(modality_lin_params or {})
+        }
+
+        self.graph_layers, self.graph_out_size = build_linear_layers(
+            sizes=[self.gnn_out_size, self.modality_hidden_size],
+            **self.modality_lin_params
+        )
+        self.graph_projection = nn.Linear(self.graph_out_size, self.fusion_size)
+        self._init_projection(self.graph_projection)
 
         if self.descriptor_key is not None:
-            self.descriptor_projection = nn.Linear(self.descriptor_input_size, self.fusion_size)
+            self.descriptor_layers, self.descriptor_out_size = build_linear_layers(
+                sizes=[self.descriptor_input_size, self.modality_hidden_size],
+                **self.modality_lin_params
+            )
+            self.descriptor_projection = nn.Linear(self.descriptor_out_size, self.fusion_size)
+            self._init_projection(self.descriptor_projection)
 
         if self.assay_key is not None:
-            self.assay_projection = nn.Linear(self.assay_input_size, self.fusion_size)
+            self.assay_layers, self.assay_out_size = build_linear_layers(
+                sizes=[self.assay_input_size, self.modality_hidden_size],
+                **self.modality_lin_params
+            )
+            self.assay_projection = nn.Linear(self.assay_out_size, self.fusion_size)
+            self._init_projection(self.assay_projection)
 
         if self.fusion == "attention":
             self.attention_layer = nn.MultiheadAttention(
@@ -393,6 +434,7 @@ class _DescriptorAssayGNN:
             head_input_size = self.fusion_size
         else:
             head_input_size = self.fusion_size
+
             if self.descriptor_key is not None:
                 head_input_size += self.fusion_size
             if self.assay_key is not None:
@@ -404,16 +446,20 @@ class _DescriptorAssayGNN:
 
         output_size = 2 * self.num_task if self.uncertainty else self.num_task
         self.prediction_heads = nn.Linear(self.lin_out_size, output_size)
+        self._init_projection(self.prediction_heads)
 
     def _fuse_embeddings(self, graph_embedding: Tensor, batch_data: dict) -> Tensor:
+        graph_embedding = self.graph_layers(graph_embedding)
         embeddings = [self.graph_projection(graph_embedding)]
 
         if self.descriptor_key is not None:
             descriptor_embedding = batch_data[self.descriptor_key]
+            descriptor_embedding = self.descriptor_layers(descriptor_embedding)
             embeddings.append(self.descriptor_projection(descriptor_embedding))
 
         if self.assay_key is not None:
             assay_embedding = batch_data[self.assay_key]
+            assay_embedding = self.assay_layers(assay_embedding)
             assay_embedding = self.assay_projection(assay_embedding)
 
         if self.fusion == "concat":
@@ -432,44 +478,43 @@ class _DescriptorAssayGNN:
 
         return self.attention_norm(attended_embedding.squeeze(1) + assay_embedding)
 
-    def inherit(self, checkpoint_path: Path | str) -> None:
+
+class _UncertainOutput:
+    """
+    Mixin for models with a Gaussian predictive mean and standard-deviation head.
+    """
+
+    def _uncertain_output(self, x: Tensor) -> dict[str, Tensor]:
         """
-        Load graph-encoder weights from a pretraining checkpoint.
+        Apply the uncertainty prediction head and return predictive parameters.
 
         Parameters
         ----------
-        checkpoint_path: Path | str
-            Full-training checkpoint or model state-dictionary checkpoint.
+        x: torch.Tensor
+            Final model representation with shape `(batch_size, head_input_size)`.
 
         Returns
         -------
-        None
+        dict[str, torch.Tensor]
+            Contains predictive means and strictly positive standard deviations, each with shape `(batch_size, num_task)`.
         """
-        checkpoint = torch.load(Path(checkpoint_path).expanduser().resolve(), map_location=self.device, weights_only=False)
-        state_dict = checkpoint.get("model_state_dict", checkpoint)
 
-        if not isinstance(state_dict, Mapping):
-            raise ValueError("Checkpoint must contain a model state dictionary.")
+        if x.ndim != 2 or x.shape[1] != 2 * self.num_task:
+            raise ValueError(
+                f"Prediction head must return (batch_size, {2 * self.num_task}), received {x.shape}."
+            )
 
-        if state_dict and all(key.startswith("module.") for key in state_dict):
-            state_dict = {key.removeprefix("module."): value for key, value in state_dict.items()}
+        y_mean, raw_scale = x.chunk(chunks=2, dim=1)
+        y_scale = F.softplus(raw_scale) + self.min_scale
 
-        model_state = self.state_dict()
-        graph_keys = {key for key in model_state if key.startswith(self.graph_state_prefixes)}
-        inherited_state = {
-            key: value for key, value in state_dict.items()
-            if key in graph_keys and model_state[key].shape == value.shape
+        return {
+            "y_mean": y_mean,
+            "y_scale": y_scale,
         }
-        missing_keys = graph_keys - inherited_state.keys()
-
-        if missing_keys:
-            missing_keys = ", ".join(sorted(missing_keys))
-            raise ValueError(f"Checkpoint does not provide compatible graph weights for: {missing_keys}")
-
-        self.load_state_dict(inherited_state, strict=False)
 
 
-class SingleAssayGNN(_DescriptorAssayGNN, SingleGNN):
+
+class SingleAssayGNN(_AssayFusion, SingleGNN):
     """
     Covalent graph neural network with optional descriptor and assay embeddings.
     """
@@ -495,7 +540,7 @@ class SingleAssayGNN(_DescriptorAssayGNN, SingleGNN):
                           attention_dropout=attention_dropout, lin_params=lin_params)
         self.to(self.device)
 
-    def forward(self, batch_data: dict) -> Tensor:
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         """
         Generate predictions for one batch.
 
@@ -522,10 +567,12 @@ class SingleAssayGNN(_DescriptorAssayGNN, SingleGNN):
         for layer in self.lin_layers:
             x = layer(x)
 
-        return self.prediction_heads(x)
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
 
 
-class UncertainSingleAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
+class UncertainSingleAssayGNN(_AssayFusion, _UncertainOutput, UncertainRegressionUnit):
     """
     Covalent graph neural network with optional embeddings and predictive uncertainty.
     """
@@ -561,7 +608,7 @@ class UncertainSingleAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
                           attention_dropout=attention_dropout, lin_params=lin_params)
         self.to(self.device)
 
-    def forward(self, batch_data: dict) -> Tensor:
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         graph_batch = copy(batch_data["graph"])
         graph_batch.x = self.adaptation_layer(graph_batch.x)
 
@@ -575,10 +622,11 @@ class UncertainSingleAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
         for layer in self.lin_layers:
             x = layer(x)
 
-        return self.prediction_heads(x)
+        x = self.prediction_heads(x)
+        return self._uncertain_output(x)
 
 
-class DualAssayGNN(_DescriptorAssayGNN, DualGNN):
+class DualAssayGNN(_AssayFusion, DualGNN):
     """
     Covalent and spatial graph neural network with optional descriptor and assay embeddings.
     """
@@ -603,7 +651,7 @@ class DualAssayGNN(_DescriptorAssayGNN, DualGNN):
                           attention_dropout=attention_dropout, lin_params=lin_params)
         self.to(self.device)
 
-    def forward(self, batch_data: dict) -> Tensor:
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         graph_batch = batch_data["graph"]
         adapted_x = self.adaptation_layer(graph_batch.x)
 
@@ -628,10 +676,12 @@ class DualAssayGNN(_DescriptorAssayGNN, DualGNN):
         for layer in self.lin_layers:
             x = layer(x)
 
-        return self.prediction_heads(x)
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
 
 
-class UncertainDualAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
+class UncertainDualAssayGNN(_AssayFusion, _UncertainOutput, UncertainRegressionUnit):
     """
     Covalent and spatial graph neural network with optional embeddings and predictive uncertainty.
     """
@@ -671,7 +721,7 @@ class UncertainDualAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
                           attention_dropout=attention_dropout, lin_params=lin_params)
         self.to(self.device)
 
-    def forward(self, batch_data: dict) -> Tensor:
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         graph_batch = batch_data["graph"]
         adapted_x = self.adaptation_layer(graph_batch.x)
 
@@ -696,10 +746,11 @@ class UncertainDualAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
         for layer in self.lin_layers:
             x = layer(x)
 
-        return self.prediction_heads(x)
+        x = self.prediction_heads(x)
+        return self._uncertain_output(x)
 
 
-class AngularAssayGNN(_DescriptorAssayGNN, AngularGNN):
+class AngularAssayGNN(_AssayFusion, AngularGNN):
     """
     Angular covalent and spatial graph neural network with optional descriptor and assay embeddings.
     """
@@ -726,7 +777,7 @@ class AngularAssayGNN(_DescriptorAssayGNN, AngularGNN):
                           attention_dropout=attention_dropout, lin_params=lin_params)
         self.to(self.device)
 
-    def forward(self, batch_data: dict) -> Tensor:
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         graph_batch = batch_data["graph"]
         spatial_x = torch.cat((graph_batch.x, graph_batch.atom_angular_basis), dim=-1)
 
@@ -751,10 +802,12 @@ class AngularAssayGNN(_DescriptorAssayGNN, AngularGNN):
         for layer in self.lin_layers:
             x = layer(x)
 
-        return self.prediction_heads(x)
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
 
 
-class UncertainAngularAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
+class UncertainAngularAssayGNN(_AssayFusion, _UncertainOutput, UncertainRegressionUnit):
     """
     Angular covalent and spatial graph neural network with optional embeddings and predictive uncertainty.
     """
@@ -804,7 +857,7 @@ class UncertainAngularAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
 
         self.to(self.device)
 
-    def forward(self, batch_data: dict) -> Tensor:
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         graph_batch = batch_data["graph"]
         spatial_x = torch.cat((graph_batch.x, graph_batch.atom_angular_basis), dim=-1)
 
@@ -829,4 +882,5 @@ class UncertainAngularAssayGNN(_DescriptorAssayGNN, UncertainRegressionUnit):
         for layer in self.lin_layers:
             x = layer(x)
 
-        return self.prediction_heads(x)
+        x = self.prediction_heads(x)
+        return self._uncertain_output(x)
