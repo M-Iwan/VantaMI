@@ -2516,8 +2516,11 @@ class UncertainRegressionUnit(RegressionUnit):
                     if not best_checkpoint_path.is_file():
                         raise FileNotFoundError(f"Best checkpoint does not exist: {best_checkpoint_path}")
 
-                    self.load(best_checkpoint_path)
+                    if save_dir is not None:
+                        logs_path = save_dir / f"{self.model_name}_full_logs.parquet"
+                        write_pl(self.logs, logs_path)
 
+                    self.load(best_checkpoint_path)
                     self.log(f"Restored full best state from epoch {self.epoch}.", level=1)
 
                     break
@@ -2528,7 +2531,7 @@ class UncertainRegressionUnit(RegressionUnit):
                 self.log(f"Saved periodic full checkpoint to {checkpoint_path}.", level=1)
 
         if save_dir is not None:
-            logs_path = save_dir / f"{self.model_name}_metrics.parquet"
+            logs_path = save_dir / f"{self.model_name}_logs.parquet"
             write_pl(self.logs, logs_path)
         self.log("Training and evaluation completed.", level=1)
 
