@@ -274,7 +274,7 @@ class UncertainAssayGNN(_AssayFusion, _GraphEncoder, _UncertainOutput, Uncertain
                  fusion: str = "concat", fusion_size: int = 512, attention_heads: int = 8,
                  attention_dropout: float = 0.1, autocast: bool = False,
                  autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0,
-                 verbose: int = 1, seed: int | None = 42, min_scale: float = 1e-4,
+                 verbose: int = 1, seed: int | None = 42, min_scale: float = 1e-2,
                  model_name: str = "UncertainAssayGNN", balance_tasks: bool = False) -> None:
         """
         Initialize the uncertain graph neural network with optional assay fusion.
@@ -331,7 +331,7 @@ class UncertainAssayGNN(_AssayFusion, _GraphEncoder, _UncertainOutput, Uncertain
             Verbosity level.
         seed: int, optional
             Random seed.
-        min_scale: float, default=1e-4
+        min_scale: float, default=1e-2
             Minimum predicted standard deviation.
         model_name: str, default="UncertainAssayGNN"
             Model name.

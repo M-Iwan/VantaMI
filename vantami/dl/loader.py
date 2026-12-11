@@ -176,7 +176,7 @@ class LMDBLoader(DataLoader):
 
     def __init__(self, dataset: LMDBDataset, *, batch_size: int = 256, shuffle: bool = False, num_workers: int = 0,
                  pin_memory: bool = True, persistent_workers: bool | None = None, prefetch_factor: int = 1,
-                 **kwargs: Any,) -> None:
+                 **kwargs: Any) -> None:
         if not isinstance(dataset, LMDBDataset):
             raise TypeError("dataset must be an LMDBDataset.")
 

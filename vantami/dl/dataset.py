@@ -325,48 +325,63 @@ class LMDBDataset(Dataset[dict[str, Any]]):
         self.lmdb_path = str(Path(lmdb_path).resolve())
         self._env: lmdb.Environment | None = None
         self._env_pid: int | None = None
-        self._metadata = self._read_metadata()
 
-        if fold_schema is None and folds is None:
-            self._record_ids = self._read_index(_RECORD_IDS_KEY)
+        env = lmdb.open(
+            self.lmdb_path,
+            readonly=True,
+            lock=False,
+            readahead=False,
+            meminit=False,
+            max_readers=1024,
+            subdir=True,
+        )
 
-        elif fold_schema is not None and folds is not None:
-            self._record_ids = self._read_folds(fold_schema=fold_schema, folds=folds)
+        try:
+            self._metadata = self._read_metadata(env)
 
-        else:
-            raise ValueError(
-                "Provide both fold_schema and folds, or neither to use all LMDB records."
-            )
+            if fold_schema is None and folds is None:
+                self._record_ids = self._read_index(env, _RECORD_IDS_KEY)
 
-        self.close()
+            elif fold_schema is not None and folds is not None:
+                self._record_ids = self._read_folds(env, fold_schema=fold_schema, folds=folds)
+
+            else:
+                raise ValueError(
+                    "Provide both fold_schema and folds, or neither to use all LMDB records."
+                )
+        finally:
+            env.close()
 
     def _open_env(self) -> lmdb.Environment:
         current_pid = os.getpid()
         cache_key = (current_pid, self.lmdb_path)
 
-        if self._env is None or self._env_pid != current_pid:
-            if cache_key not in self._env_cache:
-                self._env_cache[cache_key] = lmdb.open(
-                    self.lmdb_path,
-                    readonly=True,
-                    lock=False,
-                    readahead=False,
-                    meminit=False,
-                    max_readers=2_048,
-                    subdir=True,
-                )
+        if self._env is not None and self._env_pid == current_pid:
+            return self._env
 
-            self._env = self._env_cache[cache_key]
-            self._env_pid = current_pid
+        if cache_key not in self._env_cache:
+            self._env_cache[cache_key] = lmdb.open(
+                self.lmdb_path,
+                readonly=True,
+                lock=False,
+                readahead=False,
+                meminit=False,
+                max_readers=2_048,
+                subdir=True,
+            )
+
+        self._env = self._env_cache[cache_key]
+        self._env_pid = current_pid
 
         return self._env
 
-    def _read_metadata(self) -> dict[str, Any]:
-        with self._open_env().begin(write=False) as txn:
+    @staticmethod
+    def _read_metadata(env: lmdb.Environment) -> dict[str, Any]:
+        with env.begin(write=False) as txn:
             raw = txn.get(_META_KEY)
 
         if raw is None:
-            raise ValueError(f"No metadata record found in LMDB: {self.lmdb_path}")
+            raise ValueError("No metadata record found in LMDB.")
 
         metadata = _deserialize(raw)
 
@@ -380,8 +395,9 @@ class LMDBDataset(Dataset[dict[str, Any]]):
 
         return metadata
 
-    def _read_index(self, key: bytes) -> npt.NDArray[np.int64]:
-        with self._open_env().begin(write=False) as txn:
+    @staticmethod
+    def _read_index(env: lmdb.Environment, key: bytes) -> npt.NDArray[np.int64]:
+        with env.begin(write=False) as txn:
             raw = txn.get(key)
 
         if raw is None:
@@ -390,21 +406,19 @@ class LMDBDataset(Dataset[dict[str, Any]]):
         record_ids = _deserialize(raw)
 
         if not isinstance(record_ids, np.ndarray):
-            raise TypeError(
-                f"LMDB index {key.decode('utf-8')!r} must be a NumPy array."
-            )
+            raise TypeError(f"LMDB index {key.decode('utf-8')!r} must be a NumPy array.")
 
         return record_ids.astype(np.int64, copy=False)
 
-    def _read_folds(self, *, fold_schema: str, folds: Sequence[int]) -> npt.NDArray[np.int64]:
+    def _read_folds(self, env: lmdb.Environment, *, fold_schema: str,
+                    folds: Sequence[int]) -> npt.NDArray[np.int64]:
         if fold_schema not in self._metadata["fold_schemas"]:
             raise KeyError(
                 f"Unknown fold schema {fold_schema!r}. Available schemas: {self._metadata['fold_schemas']}."
             )
 
         record_ids = [
-            self._read_index(_fold_key(fold_schema, fold_id))
-            for fold_id in dict.fromkeys(folds)
+            self._read_index(env, _fold_key(fold_schema, fold_id)) for fold_id in dict.fromkeys(folds)
         ]
 
         if not record_ids:
@@ -416,6 +430,11 @@ class LMDBDataset(Dataset[dict[str, Any]]):
     def metadata(self) -> dict[str, Any]:
         """
         Return a shallow copy of the stored metadata.
+
+        Returns
+        -------
+        dict[str, Any]
+            Stored LMDB metadata.
         """
         return dict(self._metadata)
 
@@ -423,6 +442,11 @@ class LMDBDataset(Dataset[dict[str, Any]]):
     def record_ids(self) -> npt.NDArray[np.int64]:
         """
         Return read-only record IDs selected for this dataset.
+
+        Returns
+        -------
+        npt.NDArray[np.int64]
+            Selected record IDs.
         """
         record_ids = self._record_ids.view()
         record_ids.flags.writeable = False
@@ -432,16 +456,29 @@ class LMDBDataset(Dataset[dict[str, Any]]):
     def available_fold_schemas(self) -> tuple[str, ...]:
         """
         Return the fold schemas written into this LMDB.
+
+        Returns
+        -------
+        tuple[str, ...]
+            Available fold schema names.
         """
         return tuple(self._metadata["fold_schemas"])
 
     def available_folds(self, fold_schema: str) -> tuple[int, ...]:
         """
         Return available fold IDs for one saved schema.
+
+        Parameters
+        ----------
+        fold_schema : str
+            Name of the saved fold schema.
+
+        Returns
+        -------
+        tuple[int, ...]
+            Available fold IDs.
         """
-        return tuple(
-            self._metadata["fold_values_by_schema"][fold_schema]
-        )
+        return tuple(self._metadata["fold_values_by_schema"][fold_schema])
 
     def __len__(self) -> int:
         return len(self._record_ids)
@@ -466,15 +503,12 @@ class LMDBDataset(Dataset[dict[str, Any]]):
         if not isinstance(sample, dict):
             raise TypeError(f"Malformed sample for record_id={record_id}.")
 
-        if not isinstance(sample["graph"], Data):
-            raise TypeError(f"record_id={record_id} does not contain a PyG Data object.")
-
-        sample["y_true"] = torch.as_tensor(sample["y_true"], dtype=torch.float32)
-        sample["y_wgts"] = torch.as_tensor(sample["y_wgts"], dtype=torch.float32)
-
         return sample
 
     def close(self) -> None:
+        """
+        Release this dataset instance's reference to its cached environment.
+        """
         self._env = None
         self._env_pid = None
 

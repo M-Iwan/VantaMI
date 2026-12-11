@@ -1,4 +1,4 @@
-# [0.6.2]: XX-12-2026
+# [0.6.2]: 09-12-2026
 
 [Added]
 
@@ -13,7 +13,7 @@
 - added `get_*_ids` to `KFoldManager` and `TTManager`
 - added new LMDB-backed storage which allows for arbitrary fold access
 - added additional (small) MLPs before modalities fusion in `_AssayFusion`
-- added new bugs (fruit flies this time)
+- added new bugs (fruit flies this time!)
 
 [Changed]
 

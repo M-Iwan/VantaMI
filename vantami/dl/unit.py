@@ -435,7 +435,7 @@ class Unit(nn.Module, ABC):
             y_wgts = batch_data["y_wgts"]
             y_rel = batch_data.get("y_rel", torch.zeros_like(y_true, dtype=torch.long))
 
-            self.log(f"Training batch {batch_index}: y_pred shape={y_pred.shape}, y_true shape={y_true.shape},"
+            self.log(f"[TBatch {batch_index}] y_pred shape={y_pred.shape}, y_true shape={y_true.shape},"
                      f" y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
 
             if y_pred.numel() == 0 or y_true.numel() == 0 or y_wgts.numel() == 0:
@@ -468,11 +468,15 @@ class Unit(nn.Module, ABC):
             gradient_norm = self.grad_norm()
             gradient_norms.append(gradient_norm)
 
-            self.log(f"Training batch {batch_index}: loss sum={total_loss.item():.5f}, "
+            self.log(f"[TBatch {batch_index}] loss sum={total_loss.item():.5f}, "
                      f"weight sum={total_weight.item():.5f}, gradient norm={gradient_norm:.5f}.", level=2)
 
             if self.max_grad_norm is not None:
-                torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=self.max_grad_norm)
+                torch.nn.utils.clip_grad_norm_(
+                    self.parameters(),
+                    max_norm=self.max_grad_norm,
+                    error_if_nonfinite=True,
+                )
 
             self.optimizer.step()
 
@@ -515,7 +519,7 @@ class Unit(nn.Module, ABC):
                 y_wgts = batch_data["y_wgts"]
                 y_rel = batch_data.get("y_rel", torch.zeros_like(y_true, dtype=torch.long))
 
-                self.log(f"Evaluation batch {batch_index}: y_pred shape={y_pred.shape}, "
+                self.log(f"[EBatch {batch_index}] y_pred shape={y_pred.shape}, "
                          f"y_true shape={y_true.shape}, y_wgts shape={y_wgts.shape}, "
                          f"y_rel shape={y_rel.shape}.", level=2)
 
@@ -543,7 +547,7 @@ class Unit(nn.Module, ABC):
                     epoch_data["y_wgts"].append(y_wgts.detach().float().cpu())
                     epoch_data["y_rel"].append(y_rel.detach().cpu())
 
-                self.log(f"Evaluation batch {batch_index}: loss sum={total_loss.item():.5f}, "
+                self.log(f"[EBatch {batch_index}] loss sum={total_loss.item():.5f}, "
                          f"weight sum={total_weight.item():.5f}.", level=2)
 
                 batch_losses.append(self._detach_loss_summary(batch_loss))
@@ -658,10 +662,10 @@ class Unit(nn.Module, ABC):
 
             self._step_scheduler(current_loss)
 
-            self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
+            self.log(f"[Epoch {epoch_number}] optimization loss: {train_loss['Total']:.5f}", level=1)
 
             if eval_train:
-                self.log(f"Epoch {epoch_number} train loss: {current_loss:.5f}", level=1)
+                self.log(f"[Epoch {epoch_number}] train loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
             if current_loss < self.best_fit_loss:
@@ -671,7 +675,7 @@ class Unit(nn.Module, ABC):
                 if patience is not None:
                     current_patience = deepcopy(patience)
 
-                self.log(f"Epoch {epoch_number}: new best training loss: {self.best_fit_loss:.5f}.", level=1)
+                self.log(f"[Epoch {epoch_number}]: new best training loss: {self.best_fit_loss:.5f}.", level=1)
 
                 if best_checkpoint_path is not None:
                     self.save(best_checkpoint_path)
@@ -679,7 +683,7 @@ class Unit(nn.Module, ABC):
 
             elif patience is not None:
                 current_patience -= 1
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
+                self.log(f"[Epoch {epoch_number}] patience remaining: {current_patience}.", level=1)
 
                 if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with loss {self.best_fit_loss:.5f}.", level=1)
@@ -832,10 +836,10 @@ class Unit(nn.Module, ABC):
             current_loss = eval_loss["Total"]
             self._step_scheduler(current_loss)
 
-            self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
+            self.log(f"[Epoch {epoch_number}] optimization loss: {train_loss['Total']:.5f}", level=1)
             if eval_train:
-                self.log(f"Epoch {epoch_number} train loss: {train_eval_loss['Total']:.5f}", level=1)
-            self.log(f"Epoch {epoch_number} evaluation loss: {current_loss:.5f}", level=1)
+                self.log(f"[Epoch {epoch_number}] train loss: {train_eval_loss['Total']:.5f}", level=1)
+            self.log(f"[Epoch {epoch_number}] evaluation loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
             if current_loss < self.best_val_loss:
@@ -845,7 +849,7 @@ class Unit(nn.Module, ABC):
                 if patience is not None:
                     current_patience = deepcopy(patience)
 
-                self.log(f"Epoch {epoch_number}: new best evaluation loss: {self.best_val_loss:.5f}.", level=1)
+                self.log(f"[Epoch {epoch_number}] new best evaluation loss: {self.best_val_loss:.5f}.", level=1)
 
                 if best_checkpoint_path is not None:
                     self.save(best_checkpoint_path)
@@ -854,7 +858,7 @@ class Unit(nn.Module, ABC):
             elif patience is not None:
                 current_patience -= 1
 
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
+                self.log(f"[Epoch {epoch_number}] patience remaining: {current_patience}.", level=1)
 
                 if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with loss {self.best_val_loss:.5f}.", level=1)
@@ -1823,7 +1827,7 @@ class UncertainRegressionUnit(RegressionUnit):
             y_wgts = batch_data["y_wgts"]
             y_rel = batch_data["y_rel"]
 
-            self.log(f"Training batch {batch_index}: y_mean shape={y_mean.shape}, y_scale shape={y_scale.shape},"
+            self.log(f"[TBatch {batch_index}] y_mean shape={y_mean.shape}, y_scale shape={y_scale.shape},"
                      f"y_true shape={y_true.shape}, y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
 
             if y_mean.numel() == 0 or y_true.numel() == 0 or y_wgts.numel() == 0:
@@ -1859,11 +1863,15 @@ class UncertainRegressionUnit(RegressionUnit):
 
             uncertainties.append(y_scale.detach().float().mean().item())
 
-            self.log(f"Training batch {batch_index}: loss sum={total_loss.item():.5f}, "
+            self.log(f"[TBatch {batch_index}] loss sum={total_loss.item():.5f}, "
                      f"weight sum={total_weight.item():.5f}, gradient norm={gradient_norm:.5f}.", level=2)
 
             if self.max_grad_norm is not None:
-                torch.nn.utils.clip_grad_norm_(self.parameters(), max_norm=self.max_grad_norm)
+                torch.nn.utils.clip_grad_norm_(
+                    self.parameters(),
+                    max_norm=self.max_grad_norm,
+                    error_if_nonfinite=True,
+                )
 
             self.optimizer.step()
 
@@ -1909,8 +1917,8 @@ class UncertainRegressionUnit(RegressionUnit):
                 y_wgts = batch_data["y_wgts"]
                 y_rel = batch_data["y_rel"]
 
-                self.log(f"Eval batch {batch_index}: y_mean shape={y_mean.shape}, y_scale shape={y_scale.shape},"
-                         f"y_true shape={y_true.shape},y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
+                self.log(f"[EBatch {batch_index}] y_mean shape={y_mean.shape}, y_scale shape={y_scale.shape}, "
+                         f"y_true shape={y_true.shape}, y_wgts shape={y_wgts.shape}, y_rel shape={y_rel.shape}.", level=2)
 
                 if y_mean.numel() == 0 or y_true.numel() == 0 or y_wgts.numel() == 0:
                     self.log("Zero-size batch encountered.", level=1)
@@ -1939,7 +1947,7 @@ class UncertainRegressionUnit(RegressionUnit):
 
                 uncertainties.append(y_scale.detach().float().mean().item())
 
-                self.log(f"Evaluation batch {batch_index}: loss sum={total_loss.item():.5f}, "
+                self.log(f"[EBatch {batch_index}] loss sum={total_loss.item():.5f}, "
                          f"weight sum={total_weight.item():.5f}.", level=2)
 
                 batch_losses.append(self._detach_loss_summary(batch_loss))
@@ -2288,9 +2296,9 @@ class UncertainRegressionUnit(RegressionUnit):
                 current_loss = train_eval_loss["Total"]
             self._step_scheduler(current_loss)
 
-            self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
+            self.log(f"[Epoch {epoch_number}] optimization loss: {train_loss['Total']:.5f}", level=1)
             if eval_train:
-                self.log(f"Epoch {epoch_number} train loss: {current_loss:.5f}", level=1)
+                self.log(f"[Epoch {epoch_number}] train loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
             if current_loss < self.best_fit_loss:
@@ -2300,7 +2308,7 @@ class UncertainRegressionUnit(RegressionUnit):
                 if patience is not None:
                     current_patience = deepcopy(patience)
 
-                self.log(f"Epoch {epoch_number}: new best training loss: {self.best_fit_loss:.5f}.", level=1)
+                self.log(f"[Epoch {epoch_number}] new best training loss: {self.best_fit_loss:.5f}.", level=1)
 
                 if best_checkpoint_path is not None:
                     self.save(best_checkpoint_path)
@@ -2308,7 +2316,7 @@ class UncertainRegressionUnit(RegressionUnit):
 
             elif patience is not None:
                 current_patience -= 1
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
+                self.log(f"[Epoch {epoch_number}] patience remaining: {current_patience}.", level=1)
 
                 if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with minimum loss {self.best_fit_loss:.5f}.", level=1)
@@ -2470,10 +2478,10 @@ class UncertainRegressionUnit(RegressionUnit):
             current_loss = eval_loss["Total"]
             self._step_scheduler(current_loss)
 
-            self.log(f"Epoch {epoch_number} optimization loss: {train_loss['Total']:.5f}", level=1)
+            self.log(f"[Epoch {epoch_number}] optimization loss: {train_loss['Total']:.5f}", level=1)
             if eval_train:
-                self.log(f"Epoch {epoch_number} train loss: {train_eval_loss['Total']:.5f}", level=1)
-            self.log(f"Epoch {epoch_number} evaluation loss: {current_loss:.5f}", level=1)
+                self.log(f"[Epoch {epoch_number}] train loss: {train_eval_loss['Total']:.5f}", level=1)
+            self.log(f"[Epoch {epoch_number}] evaluation loss: {current_loss:.5f}", level=1)
             self.epoch = epoch_number + 1
 
             if current_loss < self.best_val_loss:
@@ -2483,7 +2491,7 @@ class UncertainRegressionUnit(RegressionUnit):
                 if patience is not None:
                     current_patience = deepcopy(patience)
 
-                self.log(f"Epoch {epoch_number}: new best evaluation loss: {self.best_val_loss:.5f}.", level=1)
+                self.log(f"[Epoch {epoch_number}] new best evaluation loss: {self.best_val_loss:.5f}.", level=1)
 
                 if best_checkpoint_path is not None:
                     self.save(best_checkpoint_path)
@@ -2492,7 +2500,7 @@ class UncertainRegressionUnit(RegressionUnit):
             elif patience is not None:
                 current_patience -= 1
 
-                self.log(f"Epoch {epoch_number}: early-stopping patience remaining: {current_patience}.", level=1)
+                self.log(f"[Epoch {epoch_number}] patience remaining: {current_patience}.", level=1)
 
                 if current_patience == 0:
                     self.log(f"Early stopping at epoch {epoch_number} with loss {self.best_val_loss:.5f}.", level=1)

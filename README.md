@@ -2,7 +2,7 @@
 
 ### What is this repository?
 
-Vantami is a collection of ML and AI tools for chemistry applications, developed during my PhD. It includes code for
+Vantami is a collection of ML and AI code for chemistry applications, developed during my PhD. It includes code for
 molecular representation, descriptor calculation, data processing, machine-learning workflows, deep learning,
 statistics, and visualization.
 
@@ -21,7 +21,7 @@ For an installation including (the most important) optional dependencies:
 
 ### Versioning
 
-Current version: 0.6.2.dev11
+Current version: 0.6.2
 
 Versioning follows standard conventions where practical. Minor releases usually reflect larger updates to a particular
 module or group of related features.
