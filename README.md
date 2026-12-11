@@ -2,7 +2,7 @@
 
 ### What is this repository?
 
-Vantami is a collection of ML and AI tools for chemistry applications, developed during my PhD. It includes code for
+Vantami is a collection of ML and AI code for chemistry applications, developed during my PhD. It includes code for
 molecular representation, descriptor calculation, data processing, machine-learning workflows, deep learning,
 statistics, and visualization.
 
@@ -20,7 +20,8 @@ For an installation including (the most important) optional dependencies:
 `pip install "vantami[full]"`
 
 ### Versioning
-Current version: 0.6.1
+
+Current version: 0.6.2
 
 Versioning follows standard conventions where practical. Minor releases usually reflect larger updates to a particular
 module or group of related features.
@@ -59,10 +60,12 @@ vantami/
 │   ├── dl/
 │   │   ├── dataset.py             Polars- and LMDB-backed multimodal datasets
 │   │   ├── loader.py              Data loaders for multimodal datasets
-│   │   ├── models.py              Models based on the MMUnit class
+│   │   ├── loss.py                Custom loss functions for PyTorch
+│   │   ├── models.py              Models based on the Unit class
 │   │   ├── modules.py             GNN, CNN, RNN, and linear-network building blocks
 │   │   ├── storage.py             Utilities for storing Polars DataFrames in LMDB format
-│   │   ├── utils.py               MMUnit base functionality and smaller helpers
+│   │   ├── unit.py                Base classes for all models
+│   │   ├── utils.py               Helper functions for deep learning
 │   │   └── vectorizer/
 │   │       ├── graph.py           GraphVectorizer
 │   │       └── string.py          StringVectorizer
@@ -120,7 +123,7 @@ vantami/
 
 ### Notes
 
-This is primarily a research repository, so the level of maturity varies between modules. Code under deprecated/, 
+This is primarily a research repository, so the level of maturity varies between modules. Code under deprecated/,
 as well as features labeled as experimental, work in progress, or older code, may require adaptation before use 
 in a new project.
 

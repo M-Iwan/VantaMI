@@ -1,280 +1,93 @@
-from copy import copy
-from typing import Dict, Tuple, Any, Iterable, List
-
 import torch
+import torch.nn.functional as F
 from torch import Tensor, nn
-from torch_geometric.nn import global_mean_pool
 
-from vantami.dl.unit import MMRegressionUnit
 from vantami.dl.modules import build_graph_layers, build_linear_layers
+from vantami.dl.unit import RegressionUnit, UncertainRegressionUnit
+from vantami.dl.mixin import _AssayFusion, _UncertainOutput, _GraphEncoder
 
 
-LossSummary = Dict[str, Any]
-LossValue = Tuple[Tensor, Tensor]
-
-
-class SingleGNN(MMRegressionUnit):
+class GNN(_GraphEncoder, RegressionUnit):
     """
-    Single channel covalent graph neural network.
+    Configurable covalent and spatial graph neural network.
     """
 
-    def __init__(self, device: str, node_input_size: int, cov_gnn_params: dict, lin_params: dict, num_task: int,
+    def __init__(self, device: str, node_input_size: int, lin_params: dict, num_task: int,
+                 cov_gnn_params: dict | None = None, spatial_gnn_params: dict | None = None,
+                 rbf_input_size: int | None = None, abf_input_size: int | None = None,
+                 cov_use_rbf: bool = False, spatial_use_rbf: bool = True,
+                 cov_use_abf: bool = False, spatial_use_abf: bool = True,
                  autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
-                 max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42, model_name: str = "SingleGNN"):
-
-        """
-        Initialize SingleGNN class
-
-        Parameters
-        ----------
-        device: str
-            Device to use. Default is cpu.
-        node_input_size: int
-            Node encoding size.
-        cov_gnn_params: dict
-            Dictionary of GNN parameters for covalent channel
-        lin_params: dict
-            Dictionary for build_linear_layers
-        num_task: int, optional
-            Number of regression outputs
-        autocast: bool, default=False
-            Flag to enable autocasting of dtypes
-        autocast_dtype: torch.dtype, default=torch.bfloat16
-            DataType to use when autocasting
-        max_grad_norm: float
-            Gradient clipping max norm in fit_epoch. Default is 1.0.
-        verbose: int, optional
-            Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
-        model_name: str, optional
-            Name of the model
-        """
-
-        super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
-                         autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
-
-        self.node_input_size = node_input_size
-        self.cov_input_size = cov_gnn_params["input_dim"]
-
-        self.cov_gnn_params = cov_gnn_params
-        self.lin_params = dict(lin_params)
-
-        self.adaptation_layer = nn.Sequential(
-            nn.Linear(self.node_input_size, self.cov_input_size),
-            nn.SiLU()
-        )
-
-        self.cov_gnn_layer, self.cov_gnn_out_size = build_graph_layers(self.cov_gnn_params)
-
-        self.lin_params["sizes"] = [self.cov_gnn_out_size] + self.lin_params["sizes"]
-        self.lin_layers, self.lin_out_size = build_linear_layers(**self.lin_params)
-
-        self.prediction_heads = nn.Linear(self.lin_out_size, self.num_task)
-        self.to(self.device)
-
-    def forward(self, batch_data: dict):
-        """
-        Parameters
-        ----------
-        batch_data: dict
-
-        Returns
-        -------
-        x_out: torch.Tensor
-            Shape (batch, num_task).
-        """
-        graph_batch = batch_data["graph"]
-
-        graph_batch.x = self.adaptation_layer(graph_batch.x)
-
-        for layer in self.cov_gnn_layer:
-            residual = graph_batch.x
-            x = layer(graph_batch)
-            graph_batch.x = residual + x
-
-        x = global_mean_pool(x=graph_batch.x, batch=graph_batch.batch)
-
-        for layer in self.lin_layers:
-            x = layer(x)
-
-        x_out = self.prediction_heads(x)
-
-        return x_out
-
-
-class DualGNN(MMRegressionUnit):
-    """
-    Dual channel covalent/spatial graph neural network.
-    """
-
-    def __init__(self, device: str, node_input_size: int, cov_gnn_params: dict, spatial_gnn_params: dict,
-                 lin_params: dict, num_task: int, autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
-                 max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42, model_name: str = "DualGNN"):
-
-        """
-        Initialize DualGNN class
-
-        Parameters
-        ----------
-        device: str
-            Device to use. Default is cpu.
-        node_input_size: int
-            Node encoding size.
-        cov_gnn_params: dict
-            Dictionary of GNN parameters for covalent channel
-        spatial_gnn_params: dict
-            Dictionary of GNN parameters for spatial channel
-        lin_params: dict
-            Dictionary for build_linear_layers
-        num_task: int, optional
-            Number of regression outputs
-        autocast: bool, default=False
-            Flag to enable autocasting of dtypes
-        autocast_dtype: torch.dtype, default=torch.bfloat16
-            DataType to use when autocasting
-        max_grad_norm: float
-            Gradient clipping max norm in fit_epoch. Default is 1.0.
-        verbose: int, optional
-            Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
-        model_name: str, optional
-            Name of the model
-        """
-
-        super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
-                         autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
-
-        self.node_input_size = node_input_size
-        self.cov_input_size = cov_gnn_params["input_dim"]
-
-        self.cov_gnn_params = cov_gnn_params
-        self.spatial_gnn_params = spatial_gnn_params
-        self.lin_params = dict(lin_params)
-
-        self.adaptation_layer = nn.Sequential(
-            nn.Linear(self.node_input_size, self.cov_input_size),
-            nn.SiLU()
-        )
-
-        self.cov_gnn_layer, self.cov_gnn_out_size = build_graph_layers(self.cov_gnn_params)
-        self.spatial_gnn_layer, self.spatial_gnn_out_size = build_graph_layers(self.spatial_gnn_params)
-        self.gnn_out_size = self.spatial_gnn_out_size + self.cov_gnn_out_size
-
-        self.lin_params["sizes"] = [self.gnn_out_size] + self.lin_params.get("sizes", [])
-        self.lin_layers, self.lin_out_size = build_linear_layers(**self.lin_params)
-
-        self.prediction_heads = nn.Linear(self.lin_out_size, self.num_task)
-        self.to(self.device)
-
-    def forward(self, batch_data: dict):
-        """
-        Parameters
-        ----------
-        batch_data: dict
-
-        Returns
-        -------
-        x_out: torch.Tensor
-            Shape (batch, num_task).
-        """
-        graph_batch = batch_data["graph"]
-
-        adapted_x = self.adaptation_layer(graph_batch.x)
-
-        cov_graph = copy(graph_batch)
-        spatial_graph = copy(graph_batch)
-
-        cov_graph.x = adapted_x
-        spatial_graph.x = adapted_x
-
-        for layer in self.cov_gnn_layer:
-            residual = cov_graph.x
-            x = layer(cov_graph)
-            cov_graph.x = x + residual
-
-        for layer in self.spatial_gnn_layer:
-            residual = spatial_graph.x
-            x = layer(spatial_graph)
-            spatial_graph.x = x + residual
-
-        cov_pool = global_mean_pool(x=cov_graph.x, batch=cov_graph.batch)
-        spatial_pool = global_mean_pool(x=spatial_graph.x, batch=spatial_graph.batch)
-
-        x = torch.cat(tensors=(cov_pool, spatial_pool), dim=-1)
-
-        for layer in self.lin_layers:
-            x = layer(x)
-
-        x_out = self.prediction_heads(x)
-
-        return x_out
-
-
-class AngularGNN(MMRegressionUnit):
-    """
-    Dual channel covalent/spatial graph neural network with added Angle ACSF.
-    """
-
-    def __init__(self, device: str, node_input_size: int, abf_input_size: int, cov_gnn_params: dict, spatial_gnn_params: dict,
-                 lin_params: dict, num_task: int, autocast: bool = False, autocast_dtype: torch.dtype = torch.bfloat16,
                  max_grad_norm: float = 1.0, verbose: int = 1, seed: int | None = 42,
-                 model_name: str = "AngularGNN"):
-
+                 model_name: str = "GNN", balance_tasks: bool = False) -> None:
         """
-        Initialize AngularGNN class
+        Initialize the graph neural network.
 
         Parameters
         ----------
         device: str
-            Device to use. Default is cpu.
+            Device used for model execution.
         node_input_size: int
-            Node encoding size.
-        cov_gnn_params: dict
-            Dictionary of GNN parameters for covalent channel
-        spatial_gnn_params: dict
-            Dictionary of GNN parameters for spatial channel
+            Size of the atom feature representation.
         lin_params: dict
-            Dictionary for build_linear_layers
-        num_task: int, optional
-            Number of regression outputs
+            Parameters passed to `build_linear_layers`.
+        num_task: int
+            Number of regression outputs.
+        cov_gnn_params: dict, optional
+            Parameters for the covalent graph route.
+        spatial_gnn_params: dict, optional
+            Parameters for the spatial graph route.
+        rbf_input_size: int, optional
+            Size of `atom_radial_basis`.
+        abf_input_size: int, optional
+            Size of `atom_angular_basis`.
+        cov_use_rbf: bool, default=False
+            Whether the covalent route includes radial basis features.
+        spatial_use_rbf: bool, default=True
+            Whether the spatial route includes radial basis features.
+        cov_use_abf: bool, default=False
+            Whether the covalent route includes angular basis features.
+        spatial_use_abf: bool, default=True
+            Whether the spatial route includes angular basis features.
         autocast: bool, default=False
-            Flag to enable autocasting of dtypes
+            Whether to enable automatic mixed precision.
         autocast_dtype: torch.dtype, default=torch.bfloat16
-            DataType to use when autocasting
-        max_grad_norm: float
-            Gradient clipping max norm in fit_epoch. Default is 1.0.
-        verbose: int, optional
-            Set verbosity level. 0 = no logs, 1 = standard progress, 2 = debugging
-        model_name: str, optional
-            Name of the model
+            Data type used by automatic mixed precision.
+        max_grad_norm: float, default=1.0
+            Maximum gradient norm used during training.
+        verbose: int, default=1
+            Verbosity level.
+        seed: int, optional
+            Random seed.
+        model_name: str, default="GNN"
+            Model name.
+        balance_tasks: bool, default=False
+            Whether to balance task-specific gradient contributions.
         """
+        super().__init__(
+            device=device,
+            num_task=num_task,
+            model_name=model_name,
+            autocast=autocast,
+            autocast_dtype=autocast_dtype,
+            max_grad_norm=max_grad_norm,
+            verbose=verbose,
+            seed=seed,
+            balance_tasks=balance_tasks,
+        )
 
-        super().__init__(device=device, num_task=num_task, model_name=model_name, autocast=autocast,
-                         autocast_dtype=autocast_dtype, max_grad_norm=max_grad_norm, verbose=verbose,
-                         seed=seed)
-
-        self.node_input_size = node_input_size
-        self.abf_input_size = abf_input_size
-        self.spatial_node_input_size = self.node_input_size + self.abf_input_size
-        self.cov_input_size = cov_gnn_params["input_dim"]
-        self.spatial_input_size = spatial_gnn_params["input_dim"]
-
-        self.cov_gnn_params = cov_gnn_params
-        self.spatial_gnn_params = spatial_gnn_params
         self.lin_params = dict(lin_params)
-
-        self.cov_adaptation_layer = nn.Sequential(
-            nn.Linear(self.node_input_size, self.cov_input_size),
-            nn.SiLU()
+        self._init_graph_encoder(
+            node_input_size=node_input_size,
+            cov_gnn_params=cov_gnn_params,
+            spatial_gnn_params=spatial_gnn_params,
+            rbf_input_size=rbf_input_size,
+            abf_input_size=abf_input_size,
+            cov_use_rbf=cov_use_rbf,
+            spatial_use_rbf=spatial_use_rbf,
+            cov_use_abf=cov_use_abf,
+            spatial_use_abf=spatial_use_abf,
         )
-        self.spatial_adaptation_layer = nn.Sequential(
-            nn.Linear(self.spatial_node_input_size, self.spatial_input_size),
-            nn.SiLU()
-        )
-
-        self.cov_gnn_layer, self.cov_gnn_out_size = build_graph_layers(self.cov_gnn_params)
-        self.spatial_gnn_layer, self.spatial_gnn_out_size = build_graph_layers(self.spatial_gnn_params)
-        self.gnn_out_size = self.spatial_gnn_out_size + self.cov_gnn_out_size
 
         self.lin_params["sizes"] = [self.gnn_out_size] + self.lin_params.get("sizes", [])
         self.lin_layers, self.lin_out_size = build_linear_layers(**self.lin_params)
@@ -282,45 +95,305 @@ class AngularGNN(MMRegressionUnit):
         self.prediction_heads = nn.Linear(self.lin_out_size, self.num_task)
         self.to(self.device)
 
-    def forward(self, batch_data: dict):
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
         """
+        Generate predictions for one graph batch.
+
         Parameters
         ----------
         batch_data: dict
+            Mapping containing the graph batch under `graph`.
 
         Returns
         -------
-        x_out: torch.Tensor
-            Shape (batch, num_task).
+        dict[str, torch.Tensor]
         """
-        graph_batch = batch_data["graph"]
-
-        spatial_x = torch.cat(tensors=(graph_batch["x"], graph_batch["atom_angular_basis"]), dim=-1)
-
-        cov_graph = copy(graph_batch)
-        spatial_graph = copy(graph_batch)
-
-        cov_graph.x = self.cov_adaptation_layer(graph_batch.x)
-        spatial_graph.x = self.spatial_adaptation_layer(spatial_x)
-
-        for layer in self.cov_gnn_layer:
-            residual = cov_graph.x
-            x = layer(cov_graph)
-            cov_graph.x = x + residual
-
-        for layer in self.spatial_gnn_layer:
-            residual = spatial_graph.x
-            x = layer(spatial_graph)
-            spatial_graph.x = x + residual
-
-        cov_pool = global_mean_pool(x=cov_graph.x, batch=cov_graph.batch)
-        spatial_pool = global_mean_pool(x=spatial_graph.x, batch=spatial_graph.batch)
-
-        x = torch.cat(tensors=(cov_pool, spatial_pool), dim=-1)
+        x = self._graph_embedding(batch_data)
 
         for layer in self.lin_layers:
             x = layer(x)
 
-        x_out = self.prediction_heads(x)
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
 
-        return x_out
+
+class AssayGNN(_AssayFusion, _GraphEncoder, RegressionUnit):
+    """
+    Configurable graph neural network with optional descriptor and assay embeddings.
+    """
+
+    def __init__(self, device: str, node_input_size: int, lin_params: dict, num_task: int,
+                 cov_gnn_params: dict | None = None, spatial_gnn_params: dict | None = None,
+                 rbf_input_size: int | None = None, abf_input_size: int | None = None,
+                 cov_use_rbf: bool = False, spatial_use_rbf: bool = True,
+                 cov_use_abf: bool = False, spatial_use_abf: bool = True,
+                 descriptor_key: str | None = None, descriptor_input_size: int | None = None,
+                 assay_key: str | None = None, assay_input_size: int | None = None,
+                 fusion: str = "concat", fusion_size: int = 512, attention_heads: int = 8,
+                 attention_dropout: float = 0.1, autocast: bool = False,
+                 autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0,
+                 verbose: int = 1, seed: int | None = 42, model_name: str = "AssayGNN",
+                 balance_tasks: bool = False) -> None:
+        """
+        Initialize the graph neural network with optional assay fusion.
+
+        Parameters
+        ----------
+        device: str
+            Device used for model execution.
+        node_input_size: int
+            Size of the atom feature representation.
+        lin_params: dict
+            Parameters passed to `build_linear_layers`.
+        num_task: int
+            Number of regression outputs.
+        cov_gnn_params: dict, optional
+            Parameters for the covalent graph route.
+        spatial_gnn_params: dict, optional
+            Parameters for the spatial graph route.
+        rbf_input_size: int, optional
+            Size of `atom_radial_basis`.
+        abf_input_size: int, optional
+            Size of `atom_angular_basis`.
+        cov_use_rbf: bool, default=False
+            Whether the covalent route includes radial basis features.
+        spatial_use_rbf: bool, default=True
+            Whether the spatial route includes radial basis features.
+        cov_use_abf: bool, default=False
+            Whether the covalent route includes angular basis features.
+        spatial_use_abf: bool, default=True
+            Whether the spatial route includes angular basis features.
+        descriptor_key: str, optional
+            Batch-data key containing molecular descriptors.
+        descriptor_input_size: int, optional
+            Size of molecular descriptor embeddings.
+        assay_key: str, optional
+            Batch-data key containing assay embeddings.
+        assay_input_size: int, optional
+            Size of assay embeddings.
+        fusion: {"concat", "attention"}, default="concat"
+            Embedding fusion strategy.
+        fusion_size: int, default=512
+            Shared embedding size before fusion.
+        attention_heads: int, default=8
+            Number of attention heads.
+        attention_dropout: float, default=0.1
+            Attention dropout probability.
+        autocast: bool, default=False
+            Whether to enable automatic mixed precision.
+        autocast_dtype: torch.dtype, default=torch.bfloat16
+            Data type used by automatic mixed precision.
+        max_grad_norm: float, default=1.0
+            Maximum gradient norm used during training.
+        verbose: int, default=1
+            Verbosity level.
+        seed: int, optional
+            Random seed.
+        model_name: str, default="AssayGNN"
+            Model name.
+        balance_tasks: bool, default=False
+            Whether to balance task-specific gradient contributions.
+        """
+        super().__init__(
+            device=device,
+            num_task=num_task,
+            model_name=model_name,
+            autocast=autocast,
+            autocast_dtype=autocast_dtype,
+            max_grad_norm=max_grad_norm,
+            verbose=verbose,
+            seed=seed,
+            balance_tasks=balance_tasks,
+        )
+
+        self.lin_params = dict(lin_params)
+        self._init_graph_encoder(
+            node_input_size=node_input_size,
+            cov_gnn_params=cov_gnn_params,
+            spatial_gnn_params=spatial_gnn_params,
+            rbf_input_size=rbf_input_size,
+            abf_input_size=abf_input_size,
+            cov_use_rbf=cov_use_rbf,
+            spatial_use_rbf=spatial_use_rbf,
+            cov_use_abf=cov_use_abf,
+            spatial_use_abf=spatial_use_abf,
+        )
+        self._init_fusion(
+            descriptor_key=descriptor_key,
+            descriptor_input_size=descriptor_input_size,
+            assay_key=assay_key,
+            assay_input_size=assay_input_size,
+            fusion=fusion,
+            fusion_size=fusion_size,
+            attention_heads=attention_heads,
+            attention_dropout=attention_dropout,
+            lin_params=lin_params,
+        )
+        self.to(self.device)
+
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
+        """
+        Generate predictions for one graph and embedding batch.
+
+        Parameters
+        ----------
+        batch_data: dict
+            Mapping containing a graph batch and optional descriptor or assay
+            embeddings.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+        """
+        graph_embedding = self._graph_embedding(batch_data)
+        x = self._fuse_embeddings(graph_embedding, batch_data)
+
+        for layer in self.lin_layers:
+            x = layer(x)
+
+        return {
+            "y_pred": self.prediction_heads(x)
+        }
+
+
+class UncertainAssayGNN(_AssayFusion, _GraphEncoder, _UncertainOutput, UncertainRegressionUnit):
+    """
+    Configurable graph neural network with optional embeddings and predictive uncertainty.
+    """
+
+    uncertainty = True
+
+    def __init__(self, device: str, node_input_size: int, lin_params: dict, num_task: int,
+                 cov_gnn_params: dict | None = None, spatial_gnn_params: dict | None = None,
+                 rbf_input_size: int | None = None, abf_input_size: int | None = None,
+                 cov_use_rbf: bool = False, spatial_use_rbf: bool = True,
+                 cov_use_abf: bool = False, spatial_use_abf: bool = True,
+                 descriptor_key: str | None = None, descriptor_input_size: int | None = None,
+                 assay_key: str | None = None, assay_input_size: int | None = None,
+                 fusion: str = "concat", fusion_size: int = 512, attention_heads: int = 8,
+                 attention_dropout: float = 0.1, autocast: bool = False,
+                 autocast_dtype: torch.dtype = torch.bfloat16, max_grad_norm: float = 1.0,
+                 verbose: int = 1, seed: int | None = 42, min_scale: float = 1e-2,
+                 model_name: str = "UncertainAssayGNN", balance_tasks: bool = False) -> None:
+        """
+        Initialize the uncertain graph neural network with optional assay fusion.
+
+        Parameters
+        ----------
+        device: str
+            Device used for model execution.
+        node_input_size: int
+            Size of the atom feature representation.
+        lin_params: dict
+            Parameters passed to `build_linear_layers`.
+        num_task: int
+            Number of regression outputs.
+        cov_gnn_params: dict, optional
+            Parameters for the covalent graph route.
+        spatial_gnn_params: dict, optional
+            Parameters for the spatial graph route.
+        rbf_input_size: int, optional
+            Size of `atom_radial_basis`.
+        abf_input_size: int, optional
+            Size of `atom_angular_basis`.
+        cov_use_rbf: bool, default=False
+            Whether the covalent route includes radial basis features.
+        spatial_use_rbf: bool, default=True
+            Whether the spatial route includes radial basis features.
+        cov_use_abf: bool, default=False
+            Whether the covalent route includes angular basis features.
+        spatial_use_abf: bool, default=True
+            Whether the spatial route includes angular basis features.
+        descriptor_key: str, optional
+            Batch-data key containing molecular descriptors.
+        descriptor_input_size: int, optional
+            Size of molecular descriptor embeddings.
+        assay_key: str, optional
+            Batch-data key containing assay embeddings.
+        assay_input_size: int, optional
+            Size of assay embeddings.
+        fusion: {"concat", "attention"}, default="concat"
+            Embedding fusion strategy.
+        fusion_size: int, default=512
+            Shared embedding size before fusion.
+        attention_heads: int, default=8
+            Number of attention heads.
+        attention_dropout: float, default=0.1
+            Attention dropout probability.
+        autocast: bool, default=False
+            Whether to enable automatic mixed precision.
+        autocast_dtype: torch.dtype, default=torch.bfloat16
+            Data type used by automatic mixed precision.
+        max_grad_norm: float, default=1.0
+            Maximum gradient norm used during training.
+        verbose: int, default=1
+            Verbosity level.
+        seed: int, optional
+            Random seed.
+        min_scale: float, default=1e-2
+            Minimum predicted standard deviation.
+        model_name: str, default="UncertainAssayGNN"
+            Model name.
+        balance_tasks: bool, default=False
+            Whether to balance task-specific gradient contributions.
+        """
+        super().__init__(
+            device=device,
+            num_task=num_task,
+            model_name=model_name,
+            autocast=autocast,
+            autocast_dtype=autocast_dtype,
+            max_grad_norm=max_grad_norm,
+            verbose=verbose,
+            seed=seed,
+            min_scale=min_scale,
+            balance_tasks=balance_tasks,
+        )
+
+        self.lin_params = dict(lin_params)
+        self._init_graph_encoder(
+            node_input_size=node_input_size,
+            cov_gnn_params=cov_gnn_params,
+            spatial_gnn_params=spatial_gnn_params,
+            rbf_input_size=rbf_input_size,
+            abf_input_size=abf_input_size,
+            cov_use_rbf=cov_use_rbf,
+            spatial_use_rbf=spatial_use_rbf,
+            cov_use_abf=cov_use_abf,
+            spatial_use_abf=spatial_use_abf,
+        )
+        self._init_fusion(
+            descriptor_key=descriptor_key,
+            descriptor_input_size=descriptor_input_size,
+            assay_key=assay_key,
+            assay_input_size=assay_input_size,
+            fusion=fusion,
+            fusion_size=fusion_size,
+            attention_heads=attention_heads,
+            attention_dropout=attention_dropout,
+            lin_params=lin_params,
+        )
+        self.to(self.device)
+
+    def forward(self, batch_data: dict) -> dict[str, Tensor]:
+        """
+        Generate Gaussian predictive parameters for one graph and embedding batch.
+
+        Parameters
+        ----------
+        batch_data: dict
+            Mapping containing a graph batch and optional descriptor or assay
+            embeddings.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+        """
+        graph_embedding = self._graph_embedding(batch_data)
+        x = self._fuse_embeddings(graph_embedding, batch_data)
+
+        for layer in self.lin_layers:
+            x = layer(x)
+
+        return self._uncertain_output(self.prediction_heads(x))
