@@ -223,6 +223,50 @@ class MMBatch:
 
 class LMDBBatch(dict[str, Any]):
     """
+    Dictionary-compatible batch for non-graph LMDB samples.
+    """
+
+    def __init__(self, **data: Any) -> None:
+        super().__init__(data)
+
+    def to(self, device: str | torch.device, non_blocking: bool = False) -> "LMDBBatch":
+        moved: dict[str, Any] = {}
+
+        for key, value in self.items():
+            if isinstance(value, torch.Tensor):
+                moved[key] = value.to(device, non_blocking=non_blocking)
+            elif hasattr(value, "to"):
+                moved[key] = value.to(device, non_blocking=non_blocking)
+            else:
+                moved[key] = value
+
+        return type(self)(**moved)
+
+    @classmethod
+    def collate_fn(cls, samples: Sequence[Mapping[str, Any]]) -> "LMDBBatch":
+        if not samples:
+            raise ValueError("Cannot collate an empty sequence of samples.")
+
+        sample_keys = set(samples[0].keys())
+        result: dict[str, Any] = {}
+
+        for key in sample_keys:
+            values = [sample.get(key) for sample in samples]
+
+            if all(isinstance(value, torch.Tensor) for value in values):
+                try:
+                    result[key] = torch.stack(values, dim=0)
+                    continue
+                except RuntimeError:
+                    pass
+
+            result[key] = values
+
+        return cls(**result)
+
+
+class LMDBGraphBatch(dict[str, Any]):
+    """
     Dictionary-compatible complete batch for graph models.
 
     Required per-sample fields:
@@ -303,7 +347,7 @@ class LMDBBatch(dict[str, Any]):
 
 class LMDBDataset(Dataset[dict[str, Any]]):
     """
-    Read-only, map-style graph dataset backed by one LMDB database.
+    Read-only, map-style dataset backed by one LMDB database.
 
     If neither `fold_schema` nor `folds` is given, the full LMDB is exposed.
 
@@ -313,7 +357,7 @@ class LMDBDataset(Dataset[dict[str, Any]]):
     Example
     -------
     LMDBDataset(
-        "graphs.lmdb",
+        "dataset.lmdb",
         fold_schema="10RandomFold",
         folds=[1, 2, 3, 4, 5, 6, 7, 8],
     )
@@ -410,8 +454,7 @@ class LMDBDataset(Dataset[dict[str, Any]]):
 
         return record_ids.astype(np.int64, copy=False)
 
-    def _read_folds(self, env: lmdb.Environment, *, fold_schema: str,
-                    folds: Sequence[int]) -> npt.NDArray[np.int64]:
+    def _read_folds(self, env: lmdb.Environment, *, fold_schema: str, folds: Sequence[int]) -> npt.NDArray[np.int64]:
         if fold_schema not in self._metadata["fold_schemas"]:
             raise KeyError(
                 f"Unknown fold schema {fold_schema!r}. Available schemas: {self._metadata['fold_schemas']}."

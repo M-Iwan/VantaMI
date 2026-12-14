@@ -9,7 +9,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset
 from torch_geometric.data import Batch as GeometricBatch
 
-from vantami.dl.dataset import MMDataset, PolarsMMDataset, MMBatch, LMDBDataset, LMDBBatch
+from vantami.dl.dataset import MMDataset, PolarsMMDataset, MMBatch, LMDBDataset, LMDBBatch, LMDBGraphBatch
 
 
 MMDataset_Type = Union[MMDataset, PolarsMMDataset, LMDBDataset]
@@ -194,6 +194,41 @@ class LMDBLoader(DataLoader):
             "pin_memory": pin_memory,
             "persistent_workers": persistent_workers,
             "collate_fn": LMDBBatch.collate_fn,
+            **kwargs,
+        }
+
+        if num_workers > 0:
+            loader_kwargs["prefetch_factor"] = prefetch_factor
+
+        super().__init__(**loader_kwargs)
+
+
+class LMDBGraphLoader(DataLoader):
+    """
+    DataLoader preconfigured for `LMDBDataset` and `LMDBGraphBatch.collate_fn`.
+    Required the `graph` field to be present in the database.
+    """
+
+    def __init__(self, dataset: LMDBDataset, *, batch_size: int = 256, shuffle: bool = False, num_workers: int = 0,
+                 pin_memory: bool = True, persistent_workers: bool | None = None, prefetch_factor: int = 1,
+                 **kwargs: Any) -> None:
+        if not isinstance(dataset, LMDBDataset):
+            raise TypeError("dataset must be an LMDBDataset.")
+
+        if persistent_workers is None:
+            persistent_workers = num_workers > 0
+
+        if persistent_workers and num_workers == 0:
+            raise ValueError("persistent_workers=True requires num_workers > 0.")
+
+        loader_kwargs: dict[str, Any] = {
+            "dataset": dataset,
+            "batch_size": batch_size,
+            "shuffle": shuffle,
+            "num_workers": num_workers,
+            "pin_memory": pin_memory,
+            "persistent_workers": persistent_workers,
+            "collate_fn": LMDBGraphBatch.collate_fn,
             **kwargs,
         }
 

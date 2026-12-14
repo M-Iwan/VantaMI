@@ -95,30 +95,29 @@ def _fold_key(fold_schema: str, fold_id: int) -> bytes:
     return f"meta/folds/{fold_schema}/{int(fold_id)}".encode("utf-8")
 
 
-def write_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, graph_col: str, record_id: str = "record_id",
-               molecule_id: str = "molecule_id", smiles_col: str = "SMILES", weights_col: str | None = None,
-               group_col: str | None = None, fold_cols: str | list[str] | None = None, float_tensor_cols: str | Sequence[str] | None = None,
-               long_tensor_cols: str | Sequence[str] | None = None, optional_cols: str | Sequence[str] | None = None,
-               map_size: int | None = None, overwrite: bool = False, commit_interval: int = 16_384,
-               reject_report_path: str | Path | None = None) -> dict[str, Any]:
+def write_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, graph_col: str | None = None,
+               record_id: str = "record_id", molecule_id: str = "molecule_id", smiles_col: str = "SMILES",
+               weights_col: str | None = None, group_col: str | None = None, fold_cols: str | list[str] | None = None,
+               float_tensor_cols: str | Sequence[str] | None = None, long_tensor_cols: str | Sequence[str] | None = None,
+               optional_cols: str | Sequence[str] | None = None, map_size: int | None = None, overwrite: bool = False,
+               commit_interval: int = 16_384, reject_report_path: str | Path | None = None) -> dict[str, Any]:
     """
-    Write graph samples to one LMDB database.
+    Write samples to one LMDB database.
 
-    Each graph payload is stored once under its record ID. For every column in
-    `fold_cols`, compact indexes are written that map fold IDs to record IDs.
+    Each payload is stored once under its record ID. For every column in `fold_cols`, compact indexes
+    are written that map fold IDs to record IDs.
 
     Example
     -------
     write_lmdb(
         df,
-        "graphs.lmdb",
+        "dataset.lmdb",
         target_col="targets",
         graph_col="graph_path",
         fold_cols=["10RandomFold", "5ScaffoldFold"],
     )
 
     This creates keys such as:
-
         record:00000000000000000001
         meta/folds/10RandomFold/1
         meta/folds/10RandomFold/2
@@ -138,7 +137,9 @@ def write_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, grap
     long_tensor_cols = _as_list(long_tensor_cols)
     optional_cols = _as_list(optional_cols)
 
-    required_columns = [record_id, molecule_id, smiles_col, target_col, graph_col]
+    required_columns = [record_id, molecule_id, smiles_col, target_col]
+    if graph_col is not None:
+        required_columns.append(graph_col)
 
     provided_columns = list(
         dict.fromkeys(
@@ -210,15 +211,14 @@ def write_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, grap
 
                 row_record_id = int(raw_record_id)
 
-                graph = _load_graph(row[graph_col], row_record_id)
+                graph = _load_graph(row[graph_col], row_record_id) if graph_col is not None else None
 
                 target = _as_tensor(
                     row[target_col], column=target_col, record_id=row_record_id, dtype=torch.float32
                 )
 
                 weights = (
-                    _as_tensor(row[weights_col], column=weights_col, record_id=row_record_id, dtype=torch.float32
-                    )
+                    _as_tensor(row[weights_col], column=weights_col, record_id=row_record_id, dtype=torch.float32)
                     if weights_col is not None else torch.ones_like(target, dtype=torch.float32)
                 )
 
@@ -242,10 +242,12 @@ def write_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, grap
                     "record_id": row_record_id,
                     "molecule_id": row[molecule_id],
                     "smiles": row[smiles_col],
-                    "graph": graph,
                     "y_true": target,
                     "y_wgts": weights,
                 }
+
+                if graph_col is not None:
+                    payload["graph"] = graph
 
                 if group_col is not None:
                     payload["group"] = row[group_col]
@@ -264,9 +266,9 @@ def write_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, grap
                     payload[column] = row[column]
 
                 if not txn.put(
-                    _record_key(row_record_id),
-                    _serialize(payload),
-                    overwrite=False,
+                        _record_key(row_record_id),
+                        _serialize(payload),
+                        overwrite=False,
                 ):
                     raise KeyError(f"Duplicate LMDB key for record_id={row_record_id}.")
 
@@ -274,7 +276,8 @@ def write_lmdb(df: pl.DataFrame, lmdb_path: str | Path, *, target_col: str, grap
                     fold_memberships[fold_schema][fold_id].append(row_record_id)
 
                 written_record_ids.append(row_record_id)
-                graph_fields.update(graph.keys())
+                if graph is not None:
+                    graph_fields.update(graph.keys())
                 written += 1
 
                 if row_index % commit_interval == 0:
