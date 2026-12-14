@@ -50,8 +50,8 @@ def mad_duplicates(df: pl.DataFrame, dd_col: str = "dd_key", smiles_col: str = "
         The input DataFrame with `value_col` replaced by the deduplicated/aggregated value
     """
     warnings.warn(
-        (f"By default, `mad_duplicates` retains all existing data outside of `dd_key` and WILL introduce"
-         f"duplicates to the dataset. If other data is not relevant anymore, use df.unique(subset=`dd_key`)"
+        (f"By default, `mad_duplicates` retains all existing data outside of `dd_key` and WILL introduce "
+         f"duplicates to the dataset. If other data is not relevant anymore, use df.unique(subset=`dd_key`) "
          f"to remove them from the resulting DataFrame"), UserWarning, stacklevel=2
     )
 
