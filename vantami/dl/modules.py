@@ -7,6 +7,7 @@ from typing import List, Optional
 
 import torch
 from torch import nn
+from torch_geometric.nn import GraphNorm
 
 from vantami.dl.utils import get_activation_fn
 
@@ -62,7 +63,7 @@ class GNNModule(nn.Module):
             x = self.graph_layer(x, edge_index)
 
         if self.batch_norm is not None:
-            x = self.batch_norm(x)
+            x = self.batch_norm(x, batch=grahp_batch.batch)
 
         if self.activation is not None:
             x = self.activation(x)
@@ -81,8 +82,8 @@ def build_graph_layers(gnn_params):
     ----------
     gnn_params: dict
         Graph-network configuration. Required keys are:
-         * `layer` (a graph-layer class),
-         * `layer_type` ("convolutional" | "attention" | "edge"),
+        * `layer` (a graph-layer class),
+        * `layer_type` ("convolutional" | "attention" | "edge"),
         * `sizes` (output dimensions)
         * `input_dim`
         Optional keys are:
@@ -142,7 +143,7 @@ def build_graph_layers(gnn_params):
         else:
             raise ValueError(f"Unsupported layer_type: {layer_type}")
 
-        batch_norm_layer = nn.BatchNorm1d(next_in) if batch_norm else None
+        batch_norm_layer = GraphNorm(next_in) if batch_norm else None
         activation_layer = get_activation_fn(activation) if activation else None
         dropout_layer = nn.Dropout(p=dropout) if dropout > 0 else None
 
