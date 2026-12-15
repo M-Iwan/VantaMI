@@ -1,6 +1,13 @@
 # [0.6.3]: XX-01-2027
 
+[Changed]
 
+- changed `LMDBLoader` to operate w/o Graphs; the old functionality is retained by `LMDBGraphLoader`
+- changed `BatchNorm1d` to `GraphNorm` for graph layers
+
+[Fixed]
+
+- fixed an issue where training logs would be cut by loading previous checkpoint when patience was enabled
 
 # [0.6.2]: 11-12-2026
 
