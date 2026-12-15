@@ -611,6 +611,7 @@ class Unit(nn.Module, ABC):
                 self.best_checkpoint_path = save_dir / f"{self.model_name}_best_checkpoint.pth"
 
             best_checkpoint_path = self.best_checkpoint_path
+            logs_path = save_dir / f"{self.model_name}_metrics.parquet"
 
         if patience is not None and save_dir is None:
             raise ValueError("< save_dir > must be provided when early stopping is enabled")
@@ -623,6 +624,7 @@ class Unit(nn.Module, ABC):
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
         current_patience = deepcopy(patience) if patience is not None else None
+        logs_saved = False
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training epoch {epoch_number}/{end_epoch - 1}.", level=1)
@@ -700,6 +702,10 @@ class Unit(nn.Module, ABC):
                     if not best_checkpoint_path.is_file():
                         raise FileNotFoundError(f"Best checkpoint does not exist: {best_checkpoint_path}")
 
+                    if save_dir is not None:
+                        write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
+                        logs_saved = True
+
                     self.load(best_checkpoint_path)
                     self.log(f"Restored full best state from epoch {self.epoch}.", level=1)
 
@@ -708,12 +714,10 @@ class Unit(nn.Module, ABC):
             if save_freq is not None and save_dir is not None and epoch_number % save_freq == 0:
                 checkpoint_path = save_dir / f"{self.model_name}_epoch_{epoch_number}_checkpoint.pth"
                 self.save(checkpoint_path)
-
                 self.log(f"Saved periodic full checkpoint to {checkpoint_path}.", level=1)
 
-        if save_dir is not None:
-            log_path = save_dir / f"{self.model_name}_metrics.parquet"
-            write_pl(self.logs, log_path)
+        if save_dir is not None and not logs_saved:
+            write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
 
         self.log("Training completed.", level=1)
 
@@ -782,6 +786,7 @@ class Unit(nn.Module, ABC):
                 self.best_checkpoint_path = save_dir / f"{self.model_name}_best_checkpoint.pth"
 
             best_checkpoint_path = self.best_checkpoint_path
+            logs_path = save_dir / f"{self.model_name}_metrics.parquet"
 
         self.log(f"Starting training for up to {n_epochs} epoch(s).", level=1)
 
@@ -791,6 +796,7 @@ class Unit(nn.Module, ABC):
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
         current_patience = deepcopy(patience) if patience is not None else None
+        logs_saved = False
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch - 1}.", level=1)
@@ -874,8 +880,11 @@ class Unit(nn.Module, ABC):
                     if not best_checkpoint_path.is_file():
                         raise FileNotFoundError(f"Best checkpoint does not exist: {best_checkpoint_path}")
 
-                    self.load(best_checkpoint_path)
+                    if save_dir is not None:
+                        write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
+                        logs_saved = True
 
+                    self.load(best_checkpoint_path)
                     self.log(f"Restored full best state from epoch {self.epoch}.", level=1)
 
                     break
@@ -885,9 +894,8 @@ class Unit(nn.Module, ABC):
                 self.save(checkpoint_path)
                 self.log(f"Saved periodic full checkpoint to {checkpoint_path}.", level=1)
 
-        if save_dir is not None:
-            logs_path = save_dir / f"{self.model_name}_metrics.parquet"
-            write_pl(self.logs, logs_path)
+        if save_dir is not None and not logs_saved:
+            write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
         self.log("Training and evaluation completed.", level=1)
 
     def evaluate(self, dataloader: Iterable[dict], full_metrics: bool = False, per_task: bool = False,
@@ -2243,6 +2251,7 @@ class UncertainRegressionUnit(RegressionUnit):
                 self.best_checkpoint_path = save_dir / f"{self.model_name}_best_checkpoint.pth"
 
             best_checkpoint_path = self.best_checkpoint_path
+            logs_path = save_dir / f"{self_model_name}_metrics.parquet"
 
         if patience is not None and save_dir is None:
             raise ValueError("< save_dir > must be provided when early stopping is enabled")
@@ -2255,6 +2264,7 @@ class UncertainRegressionUnit(RegressionUnit):
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
         current_patience = deepcopy(patience) if patience is not None else None
+        logs_saved = False
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training epoch {epoch_number}/{end_epoch - 1}.", level=1)
@@ -2333,6 +2343,10 @@ class UncertainRegressionUnit(RegressionUnit):
                     if not best_checkpoint_path.is_file():
                         raise FileNotFoundError(f"Best checkpoint does not exist: {best_checkpoint_path}")
 
+                    if save_dir is not None:
+                        write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
+                        logs_saved = True
+
                     self.load(best_checkpoint_path)
                     self.log(f"Restored full best state from epoch {self.epoch}.", level=1)
 
@@ -2344,9 +2358,8 @@ class UncertainRegressionUnit(RegressionUnit):
 
                 self.log(f"Saved periodic full checkpoint to {checkpoint_path}.", level=1)
 
-        if save_dir is not None:
-            log_path = save_dir / f"{self.model_name}_metrics.parquet"
-            write_pl(self.logs, log_path)
+        if save_dir is not None and not logs_saved:
+            write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
 
         self.log("Training completed.", level=1)
 
@@ -2415,6 +2428,7 @@ class UncertainRegressionUnit(RegressionUnit):
                 self.best_checkpoint_path = save_dir / f"{self.model_name}_best_checkpoint.pth"
 
             best_checkpoint_path = self.best_checkpoint_path
+            logs_path = save_dir / f"{self.model_name}_logs.parquet"
 
         self.log(f"Starting training for up to {n_epochs} epoch(s).", level=1)
 
@@ -2424,6 +2438,7 @@ class UncertainRegressionUnit(RegressionUnit):
         start_epoch = self.epoch
         end_epoch = start_epoch + n_epochs
         current_patience = deepcopy(patience) if patience is not None else None
+        logs_saved = False
 
         for epoch_number in range(start_epoch, end_epoch):
             self.log(f"Starting training and evaluation epoch {epoch_number}/{end_epoch - 1}.", level=1)
@@ -2520,6 +2535,10 @@ class UncertainRegressionUnit(RegressionUnit):
                         logs_path = save_dir / f"{self.model_name}_full_logs.parquet"
                         write_pl(self.logs, logs_path)
 
+                    if save_dir is not None:
+                        write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
+                        logs_saved = True
+
                     self.load(best_checkpoint_path)
                     self.log(f"Restored full best state from epoch {self.epoch}.", level=1)
 
@@ -2530,9 +2549,8 @@ class UncertainRegressionUnit(RegressionUnit):
                 self.save(checkpoint_path)
                 self.log(f"Saved periodic full checkpoint to {checkpoint_path}.", level=1)
 
-        if save_dir is not None:
-            logs_path = save_dir / f"{self.model_name}_logs.parquet"
-            write_pl(self.logs, logs_path)
+        if save_dir is not None and not logs_saved:
+            write_pl(self.logs.with_columns(pl.lit(self.best_epoch).alias("best_epoch")), logs_path)
         self.log("Training and evaluation completed.", level=1)
 
     def set_loss_function(self, loss_fn: nn.Module) -> None:
