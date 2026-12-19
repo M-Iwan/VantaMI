@@ -63,7 +63,7 @@ class GNNModule(nn.Module):
             x = self.graph_layer(x, edge_index)
 
         if self.batch_norm is not None:
-            x = self.batch_norm(x, batch=grahp_batch.batch)
+            x = self.batch_norm(x, batch=graph_batch.batch)
 
         if self.activation is not None:
             x = self.activation(x)
